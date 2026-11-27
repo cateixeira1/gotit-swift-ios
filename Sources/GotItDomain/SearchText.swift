@@ -96,6 +96,13 @@ public enum SearchText {
         return words.map { "\"\($0)\"*" }.joined(separator: " ")
     }
 
+    /// FTS query matching any of `words` (each may start a longer word); nil without words.
+    public static func anyQuery(_ words: [String]) -> String? {
+        let clean = words.map { $0.filter { $0.isLetter || $0.isNumber } }.filter { !$0.isEmpty }.prefix(16)
+        guard !clean.isEmpty else { return nil }
+        return clean.map { "\"\($0)\"*" }.joined(separator: " OR ")
+    }
+
     /// Where the first typed word appears in `text` (case and accents ignored), for putting the
     /// caret on what was found.
     public static func firstMatch(of input: String, in text: String) -> NSRange? {

@@ -47,6 +47,8 @@ public struct CanvasSettings: Codable, Equatable, Sendable {
     /// A simple note: yellow ruled paper and text only (no drawing, no objects). Nil in other notes.
     public var simpleNote: Bool?
     public var isSimpleNote: Bool { simpleNote == true }
+    /// Sources cited in the note (ABNT), for its REFERÊNCIAS. Nil until the first citation.
+    public var abntSources: [ABNT.Source]?
     public init(size: CanvasSize = .a4, displayUnit: CanvasUnit = .centimeters,
                 pixelsPerInch: Double = 96, textAvoidsObjects: Bool = true,
                 recognizeDiagrams: Bool = true, solveEquations: Bool = true,
@@ -87,8 +89,10 @@ public struct ConnectorStyle: Codable, Equatable, Sendable {
     public var width: Double
     public var arrowAtEnd: Bool
     public var routing: ConnectorRouting
-    public init(color: String = "#334155", width: Double = 2, arrowAtEnd: Bool = true, routing: ConnectorRouting = .straight) {
-        self.color = color; self.width = width; self.arrowAtEnd = arrowAtEnd; self.routing = routing
+    /// Nil: solid.
+    public var dash: LineDash?
+    public init(color: String = "#334155", width: Double = 2, arrowAtEnd: Bool = true, routing: ConnectorRouting = .straight, dash: LineDash? = nil) {
+        self.color = color; self.width = width; self.arrowAtEnd = arrowAtEnd; self.routing = routing; self.dash = dash
     }
 }
 
@@ -101,16 +105,54 @@ public struct NoteReference: Codable, Equatable, Sendable {
 
 public enum TextBaseline: String, Codable, Sendable { case normal, superscript, `subscript` }
 
-public enum TextListKind: String, Codable, Sendable { case none, bullet, numbered }
+public enum TextListKind: String, Codable, Sendable {
+    case none, bullet, numbered
+    /// "a) b) c)" (typed "a) " at the start of a line).
+    case lettered
+    /// A to-do list: a box before each item, ticked when `ParagraphFormat.checked` is true.
+    case task
+}
 public struct ParagraphFormat: Codable, Equatable, Sendable {
     public var lineSpacing: Double
     public var paragraphSpacing: Double
     public var headIndent: Double
     public var firstLineIndent: Double
     public var list: TextListKind
-    public init(lineSpacing: Double = 0, paragraphSpacing: Double = 0, headIndent: Double = 0, firstLineIndent: Double = 0, list: TextListKind = .none) {
+    /// Right indent, in points from the right edge of the text (the ruler's right marker). Nil: none.
+    public var tailIndent: Double?
+    /// Tab stops, in points from the left edge of the text (the ruler). Nil: the default every 1.25 cm.
+    public var tabStops: [Double]?
+    /// Kept on the same page as the paragraph after it (titles always are).
+    public var keepWithNext: Bool?
+    /// A ticked item of a to-do list.
+    public var checked: Bool?
+    /// Number the list starts at (lists typed as "3. " or "c) "). Nil: 1.
+    public var listStart: Int?
+    public init(lineSpacing: Double = 0, paragraphSpacing: Double = 0, headIndent: Double = 0, firstLineIndent: Double = 0, list: TextListKind = .none,
+                tailIndent: Double? = nil, tabStops: [Double]? = nil, keepWithNext: Bool? = nil, checked: Bool? = nil, listStart: Int? = nil) {
         self.lineSpacing = lineSpacing; self.paragraphSpacing = paragraphSpacing
         self.headIndent = headIndent; self.firstLineIndent = firstLineIndent; self.list = list
+        self.tailIndent = tailIndent; self.tabStops = tabStops; self.keepWithNext = keepWithNext; self.checked = checked
+        self.listStart = listStart
+    }
+    /// The default distance between tab stops: 1.25 cm, as in Word.
+    public static let defaultTabInterval = 1.25 / 2.54 * 72
+}
+
+/// How a line, a shape's outline or a connector is drawn (Windows: "Tipo de linha").
+public enum LineDash: String, Codable, Sendable, CaseIterable {
+    case solid, dashed, dotted
+    public var title: String {
+        switch self { case .solid: "Contínua"; case .dashed: "Tracejada"; case .dotted: "Pontilhada" }
+    }
+    /// Dash pattern for a line of `width` points (nil: solid).
+    public func pattern(width: Double) -> [Double]? {
+        let w = max(1, width)
+        switch self {
+        case .solid: return nil
+        case .dashed: return [w * 4, w * 2.5]
+        case .dotted: return [0.01, w * 2]
+        }
     }
 }
 

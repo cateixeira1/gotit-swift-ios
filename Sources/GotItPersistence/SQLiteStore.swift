@@ -335,6 +335,25 @@ public actor SQLiteStore {
         }
     }
 
+    /// Blocks where any of `words` appears (for the assistant to find passages of a question in
+    /// plain language when the search by meaning is off), best first.
+    public func searchAny(_ words: [String], limit: Int = 20) throws -> [SearchHit] {
+        guard let query = SearchText.anyQuery(words) else { return [] }
+        try ensureSearchIndex()
+        let rows = try db.execute("""
+            SELECT document_id, block_id, kind, snippet(search_text, 3, char(2), char(3), '…', 14) FROM search_text
+            WHERE search_text MATCH ? AND document_id NOT IN (SELECT document_id FROM trash)
+            ORDER BY bm25(search_text) LIMIT ?
+            """, [.text(query), .integer(Int64(max(1, limit)))])
+        return rows.compactMap { row in
+            guard case .text(let document) = row[0], let id = UUID(uuidString: document), case .text(let kind) = row[2],
+                  let kind = SearchText.Kind(rawValue: kind), case .text(let snippet) = row[3] else { return nil }
+            var block: UUID?
+            if case .text(let value) = row[1] { block = UUID(uuidString: value) }
+            return SearchHit(documentID: id, blockID: block, kind: kind, snippet: snippet)
+        }
+    }
+
     /// Builds the index from every note when it was never built or was built by an older version.
     public func ensureSearchIndex() throws {
         guard !searchReady else { return }

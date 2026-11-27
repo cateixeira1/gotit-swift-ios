@@ -966,3 +966,20 @@ private func indexAll(_ store: SQLiteStore, model: String = "fake") async throws
     #expect(throws: JSONText.Malformed.self) { try JSONText.parse(Data([0x22, 0xF0, 0x9F, 0x98, 0x22])) }    // an emoji missing its last byte
     #expect(throws: JSONText.Malformed.self) { try JSONText.parse(Data(String(repeating: "[", count: 300).utf8)) }
 }
+
+@Test func searchAnyFindsPassagesByAnyWordOfAQuestion() async throws {
+    let fixture = try DatabaseFixture(); defer { fixture.clean() }
+    let store = try SQLiteStore(url: fixture.url)
+    let note = try await store.create(CanvasDocument(title: "Apartamento"))
+    var story = CanvasBlock(order: 0, layout: .init(mode: .absolute, frame: .init(x: 0, y: 0, width: 300, height: 44)),
+                            content: .text(RichText("O contrato de locação vence em março de 2027.")))
+    story.textFlowID = story.id
+    _ = try await store.execute([.insertBlock(story)], documentID: note.id, expectedRevision: 0)
+    // Every word together finds nothing; any of them finds the passage.
+    let words = AssistantPrompts.keywords("Quando vence o contrato do apartamento da praia?")
+    #expect(try await store.search(words.joined(separator: " ")).isEmpty)
+    let hits = try await store.searchAny(words)
+    #expect(hits.contains { $0.blockID == story.id })
+    #expect(try await store.searchAny([]).isEmpty)
+    try await store.close()
+}

@@ -121,16 +121,94 @@ public enum AssistantPrompts {
         return list.isEmpty ? summary : summary + "\n\n" + list
     }
 
+    /// Review questions: 3 to 8, about one per 120 words of the note.
+    public static func questionCount(_ text: String) -> Int { min(8, max(3, wordCount(text) / 120)) }
+
+    /// Questions for the person to test whether they understood the note: its main points from
+    /// start to end, in order, with the why and the consequences (not loose details); all the
+    /// answers at the end (Windows 0.1.4).
     public static func studyQuestions(title: String, text: String, truncated: Bool) -> String {
-        """
-        Escreva 5 perguntas para revisar o conteúdo da nota abaixo, cada uma seguida da resposta \
-        curta tirada da própria nota, no formato "1. Pergunta" e na linha seguinte "Resposta: …".
-        \(truncated ? "A nota foi cortada por ser longa; use só o trecho fornecido.\n" : "")
-        \(heading(title))
-        ---
-        \(text)
-        ---
-        """
+        let n = questionCount(text)
+        return """
+            Leia a nota inteira abaixo e escreva \(n) perguntas para a pessoa testar se entendeu e lembra do \
+            conteúdo. Cubra os pontos principais da nota do começo ao fim, na ordem em que aparecem, uma pergunta \
+            por ponto. Prefira perguntas que exijam entender o contexto: por que algo aconteceu ou importa, o que \
+            foi decidido, quais as consequências, prazos, valores e próximos passos. Evite perguntas sobre \
+            detalhes soltos e perguntas cuja resposta está escrita na própria pergunta. Cada pergunta deve poder \
+            ser respondida só com a nota.
+            Formato: primeiro todas as perguntas, numeradas de 1 a \(n), sem as respostas. Depois, uma linha só \
+            com "Respostas:" e as respostas curtas (até 2 frases), com os mesmos números.
+            \(truncated ? "A nota foi cortada por ser longa; use só o trecho fornecido.\n" : "")\
+            \(heading(title))
+            ---
+            \(text)
+            ---
+            """
+    }
+
+    /// Questions first and all the answers at the end (for the person to test themselves), even
+    /// when the model wrote each answer right after its question.
+    public static func quizLayout(_ answer: String) -> String {
+        var questions: [Int: String] = [:], answers: [Int: String] = [:]
+        var inAnswers = false, current: Int?
+        func numbered(_ line: String) -> (Int, String)? {
+            let digits = line.prefix { $0.isASCII && $0.isNumber }
+            guard (1...2).contains(digits.count), let number = Int(digits) else { return nil }
+            var rest = line.dropFirst(digits.count).drop { $0 == " " }
+            guard let mark = rest.first, ".)-:".contains(mark) else { return nil }
+            rest = rest.dropFirst()
+            var body = rest.trimmingCharacters(in: .whitespaces)
+            for prefix in ["pergunta:", "resposta:", "Pergunta:", "Resposta:", "PERGUNTA:", "RESPOSTA:"] where body.hasPrefix(prefix) {
+                body = String(body.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
+            }
+            return (number, body)
+        }
+        func answerLine(_ line: String) -> String? {
+            let lower = line.lowercased()
+            for prefix in ["resposta", "r"] where lower.hasPrefix(prefix) {
+                let rest = line.dropFirst(prefix.count).drop { $0 == " " }
+                if let mark = rest.first, ":.-".contains(mark) { return rest.dropFirst().trimmingCharacters(in: .whitespaces) }
+            }
+            return nil
+        }
+        for raw in answer.replacingOccurrences(of: "**", with: "").components(separatedBy: "\n") {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            guard !line.isEmpty else { continue }
+            var low = line.lowercased()
+            while low.hasSuffix(":") { low.removeLast() }
+            if low == "respostas" || low == "gabarito" { inAnswers = true; current = nil; continue }
+            if low == "perguntas" || low == "perguntas para revisar" { continue }
+            if let (number, body) = numbered(line) {
+                if inAnswers { answers[number] = body } else { questions[number] = body }
+                current = number
+            } else if let current, let body = answerLine(line) {
+                answers[current] = ((answers[current] ?? "") + " " + body).trimmingCharacters(in: .whitespaces)
+            } else if let current {
+                if inAnswers || answers[current] != nil { answers[current] = ((answers[current] ?? "") + " " + line).trimmingCharacters(in: .whitespaces) }
+                else { questions[current] = ((questions[current] ?? "") + " " + line).trimmingCharacters(in: .whitespaces) }
+            }
+        }
+        guard !questions.isEmpty else { return answer.trimmingCharacters(in: .whitespacesAndNewlines) }
+        var out = ["Perguntas"] + questions.sorted { $0.key < $1.key }.map { "\($0.key). \($0.value)" }
+        if !answers.isEmpty {
+            out += ["", "Respostas"] + questions.keys.sorted().compactMap { n in answers[n].map { "\(n). \($0)" } }
+        }
+        return out.joined(separator: "\n")
+    }
+
+    /// Common words left out when a question is searched word by word.
+    static let stopwords: Set<String> = Set("""
+        a o as os um uma uns umas de do da dos das em no na nos nas por para pra com sem que qual quais \
+        quando onde como e ou mas se meu minha meus minhas seu sua seus suas é foi ser estar tem ter há isso isto \
+        esse essa este esta aquele aquela preciso precisa fazer faz sobre até ao aos à às the and of to in is
+        """.split(separator: " ").map(String.init))
+
+    /// The words of a question worth searching (3 letters or more, without the common ones), for
+    /// finding passages by any of them when the search by meaning is off.
+    public static func keywords(_ question: String) -> [String] {
+        var seen: Set<String> = []
+        return question.lowercased().split { !($0.isLetter || $0.isNumber) }.map(String.init)
+            .filter { $0.count >= 3 && !stopwords.contains($0) && seen.insert($0).inserted }
     }
 
     /// The question with the passages found in the notes, numbered [1], [2]…; the model is asked

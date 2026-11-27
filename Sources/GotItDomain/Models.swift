@@ -208,10 +208,12 @@ public struct Shape: Codable, Equatable, Sendable {
     public var date: String?
     /// A transcription card folded down to a small square (its text hidden); nil when open.
     public var folded: FoldedCard?
+    /// How the outline (or the line) is drawn; nil: solid.
+    public var dash: LineDash?
     public init(kind: ShapeKind, stroke: String = "#000000", fill: String? = nil, lineWidth: Double = 1, originalStroke: InkStroke? = nil,
-                vertices: [CanvasPoint]? = nil, date: String? = nil, folded: FoldedCard? = nil) {
+                vertices: [CanvasPoint]? = nil, date: String? = nil, folded: FoldedCard? = nil, dash: LineDash? = nil) {
         self.kind = kind; self.stroke = stroke; self.fill = fill; self.lineWidth = lineWidth
-        self.originalStroke = originalStroke; self.vertices = vertices; self.date = date; self.folded = folded
+        self.originalStroke = originalStroke; self.vertices = vertices; self.date = date; self.folded = folded; self.dash = dash
     }
     /// The triangle's corners as fractions of its frame.
     public var triangleCorners: [CanvasPoint] {

@@ -208,6 +208,17 @@ enum TextBridge {
         return mutable
     }
 
+    /// Whether a view already shows `text`. Lists are new NSTextList objects at every render
+    /// (equal lists are not `isEqual`), so text with lists is compared as the note stores it;
+    /// otherwise every render set the text again, moving the selection and re-rendering the
+    /// toolbar, which rendered the page again (a loop that froze the app after a citation).
+    static func sameText(_ text: NSAttributedString, _ shown: NSAttributedString?) -> Bool {
+        let shown = shown ?? NSAttributedString(string: "")
+        if text.isEqual(to: shown) { return true }
+        guard text.length == shown.length, text.string == shown.string else { return false }
+        return richText(text) == richText(shown)
+    }
+
     static func richText(_ text: NSAttributedString) -> RichText {
         var runs: [TextRun] = []
         text.enumerateAttributes(in: NSRange(location: 0, length: text.length)) { attributes, range, _ in

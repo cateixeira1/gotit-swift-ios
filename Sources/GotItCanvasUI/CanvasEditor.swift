@@ -375,7 +375,7 @@ public final class CanvasViewController: UIViewController, UIScrollViewDelegate,
                 let stale = textView.isFirstResponder && (sentRevision[block.id].map { configuration.document.revision <= $0 } ?? false)
                 // The box being typed in was already resized locally; an older layout must not shrink it.
                 keepFrame = stale && blockViews[block.id] === textView
-                if !stale, textView.markedTextRange == nil, !rendered.isEqual(to: textView.attributedText ?? NSAttributedString(string: "")) {
+                if !stale, textView.markedTextRange == nil, !TextBridge.sameText(rendered, textView.attributedText) {
                     let selection = textView.selectedRange
                     textView.attributedText = rendered
                     sentText[block.id] = nil              // the view now shows the document (undo, another page)
@@ -622,7 +622,7 @@ public final class CanvasViewController: UIViewController, UIScrollViewDelegate,
     func claimFocus(_ focus: TextFlowFocus) -> Bool {
         guard let textView = blockViews[focus.blockID] as? UITextView, textView.window != nil else { return false }
         let rendered = TextBridge.shown(focus.text, block: focus.blockID, in: configuration.document)
-        if !rendered.isEqual(to: textView.attributedText ?? NSAttributedString()) { textView.attributedText = rendered; sentText[focus.blockID] = nil }
+        if !TextBridge.sameText(rendered, textView.attributedText) { textView.attributedText = rendered; sentText[focus.blockID] = nil }
         if let frame = focus.frame { resize(textView, to: frame) }
         // Read the keys typed meanwhile before clearing the pending move (clearing drops the queue).
         let queued = configuration.session?.queuedInput ?? []
@@ -1269,7 +1269,7 @@ public final class CanvasViewController: UIViewController, UIScrollViewDelegate,
                     // Only rewrite the view when pagination moved text out of it; rewriting on every
                     // key resets the keyboard's autocorrection state.
                     let rendered = TextBridge.shown(focus.text, block: id, in: configuration.document)
-                    if !rendered.isEqual(to: textView.attributedText ?? NSAttributedString()) { textView.attributedText = rendered }
+                    if !TextBridge.sameText(rendered, textView.attributedText) { textView.attributedText = rendered }
                     if textView.selectedRange != focus.range { textView.selectedRange = focus.range }
                     sentText[id] = TextBridge.richText(textView.attributedText); sentSelection[id] = textView.selectedRange
                     if let frame = focus.frame { resize(textView, to: frame) }

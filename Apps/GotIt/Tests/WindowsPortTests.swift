@@ -127,16 +127,19 @@ final class WindowsPortTests: XCTestCase {
         await model.start()
         await model.createNote()
         _ = model.caretOnOpen()      // the note's text box, as when it opens on screen
+        while model.isSaving { await Task.yield() }
         let document = try XCTUnwrap(model.document)
         let story = try XCTUnwrap(model.mainStory(of: document))
         guard let block = document.blocks.first(where: { $0.id == story }) else { return XCTFail() }
         var typed = block; typed.content = .text(RichText("Os cliente chegou na audiencia. Houveram problemas."))
         _ = model.editText(typed, group: nil, selection: NSRange(location: 0, length: 0))
+        while model.isSaving { await Task.yield() }
         let text = try XCTUnwrap(model.storyText(story))
         let part = Proofreading.parts(of: text)[0]
         let found = Proofreading.findings(answer: "1. O cliente chegou na audiência.\n2. Houveram problemas.", part: part, final: true).findings
         XCTAssertEqual(found.map(\.correction), ["O", "audiência"])
         XCTAssertEqual(model.applyCorrections(found, story: story), 2)
+        while model.isSaving { await Task.yield() }
         XCTAssertEqual(model.storyText(story), "O cliente chegou na audiência. Houveram problemas.")
         await model.history(undo: true)
         XCTAssertEqual(model.storyText(story), text)

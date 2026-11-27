@@ -317,14 +317,14 @@ struct ABNTCitationSheet: View {
                         }
                     }
                 }
-                Section("Prévia") {
+                Section {
                     Text(ABNT.quote(passage, source: current, kind: kind, page: page, long: false).text).font(.footnote)
                     reference.font(.footnote)
                     let missing = ABNT.missing(current)
                     if !missing.isEmpty {
                         Text("Falta: \(missing.joined(separator: ", ")).").font(.footnote).foregroundStyle(.orange)
                     }
-                } footer: {
+                } header: { Text("Prévia") } footer: {
                     Text("NBR 10520:2023 (citações) e NBR 6023:2018 (referências). A referência entra em REFERÊNCIAS, no fim do texto, em ordem alfabética.")
                 }
                 if assistant.install == .installed {

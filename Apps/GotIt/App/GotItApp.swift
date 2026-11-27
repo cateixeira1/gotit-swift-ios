@@ -307,6 +307,28 @@ final class AppModel {
                 if !candidates.isEmpty { return AssistantPrompts.pick(candidates) }
             }
         }
+        // Without the search by meaning (or nothing close enough): passages with any word of the
+        // question (the common ones left out), in the chosen notes or in all of them.
+        if let store, let hits = try? await store.searchAny(AssistantPrompts.keywords(question), limit: 20), !hits.isEmpty {
+            var loaded: [UUID: CanvasDocument] = [:], candidates: [AssistantPrompts.Source] = []
+            for hit in hits where (chosen.isEmpty || chosen.contains(hit.documentID)) && activeSummaries.contains(where: { $0.id == hit.documentID }) {
+                if loaded[hit.documentID] == nil { loaded[hit.documentID] = try? await store.load(hit.documentID) }
+                guard let note = loaded[hit.documentID] else { continue }
+                let chunks = SemanticChunks.chunks(note)
+                let picked = hit.blockID.flatMap { block in chunks.filter { $0.blockID == block } } ?? Array(chunks.prefix(1))
+                for chunk in picked.prefix(2) {
+                    candidates.append(.init(documentID: note.id, blockID: chunk.blockID, title: note.title, text: chunk.text))
+                }
+            }
+            if !candidates.isEmpty { return AssistantPrompts.pick(candidates) }
+        }
+        if chosen.isEmpty, let open = document, open.kind == .note {
+            // Nothing found anywhere: the note that is open.
+            let chunks = SemanticChunks.chunks(open)
+            if !chunks.isEmpty {
+                return AssistantPrompts.pick(chunks.map { .init(documentID: open.id, blockID: $0.blockID, title: open.title, text: $0.text) })
+            }
+        }
         guard !chosen.isEmpty, let store else { return [] }
         // Not read for the search by meaning (off, or not yet): the beginning of each chosen note.
         var candidates: [AssistantPrompts.Source] = []
@@ -500,8 +522,11 @@ final class AppModel {
     static let recentLimit = 9
 
     /// Notes or Teias of the folder shown, most recently created or edited first.
+    /// The notes (or Teias) of the folder shown, most recent first; at the top of the menu the
+    /// most recent of every folder (Windows: the folder's name shows under each).
     func recent(_ kind: DocumentKind, limit: Int? = nil) -> [DocumentSummary] {
-        let sorted = visibleSummaries.filter { $0.kind == kind }
+        let pool = limit != nil && currentFolder == nil ? activeSummaries : visibleSummaries
+        let sorted = pool.filter { $0.kind == kind }
             .sorted { (max($0.updatedAt, $0.createdAt), $0.id.uuidString) > (max($1.updatedAt, $1.createdAt), $1.id.uuidString) }
         return limit.map { Array(sorted.prefix($0)) } ?? sorted
     }
@@ -1500,6 +1525,21 @@ struct AppScreen: View {
                             }
                             if document.canvas.solveEquations { Button("Resolver equação digitada") { showEquation = true } }
                             Divider()
+                            if document.kind == .note {
+                                Button("Exportar como PDF", systemImage: "doc.richtext") {
+                                    do { sharing = ShareFile(url: try model.exportPDF(of: document)) }
+                                    catch { model.error = "Não foi possível criar o PDF: \(error.localizedDescription)" }
+                                }.accessibilityIdentifier("exportPDF")
+                                // Opens in Prumo through "Abrir em…" (Prumo PDF is there when installed).
+                                Button("Exportar para o Prumo PDF", systemImage: "arrow.up.forward.app") {
+                                    do { PrumoPDF.open(try model.exportPDF(of: document)) }
+                                    catch { model.error = "Não foi possível criar o PDF: \(error.localizedDescription)" }
+                                }.accessibilityIdentifier("exportPrumo")
+                                Button("Imprimir", systemImage: "printer") {
+                                    do { PrumoPDF.print(try model.exportPDF(of: document), title: document.title) }
+                                    catch { model.error = "Não foi possível criar o PDF: \(error.localizedDescription)" }
+                                }
+                            }
                             Button("Exportar traços desta nota", systemImage: "scribble") {
                                 do { sharing = ShareFile(url: try model.exportInk(of: document)) }
                                 catch let DocumentError.invalid(text) { model.error = text }

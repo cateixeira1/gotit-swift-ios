@@ -9,6 +9,8 @@ extension NSAttributedString.Key {
     /// On ruled paper: how far the run was moved down (points) so its baseline sits where the
     /// system font's does. Part of `.baselineOffset`, never saved (it depends only on the font).
     static let gotItRuledShift = NSAttributedString.Key("GotItRuledShift")
+    /// "Manter com o parágrafo seguinte": the paragraph stays on the page of the next one.
+    static let gotItKeepWithNext = NSAttributedString.Key("GotItKeepWithNext")
 }
 
 @MainActor
@@ -43,6 +45,27 @@ enum TextBridge {
         return font.withSize(AppFonts.matchingSize(size, of: previous, in: font))
     }
 
+    /// To-do list items: an empty box, a ticked box. Lists with these markers are to-do lists.
+    static let taskMarker = NSTextList.MarkerFormat(rawValue: "☐")
+    static let doneMarker = NSTextList.MarkerFormat(rawValue: "☑")
+    static func isTaskMarker(_ format: NSTextList.MarkerFormat) -> Bool { format == taskMarker || format == doneMarker }
+    /// Named styles that are titles: they stay with the paragraph after them, like in Word.
+    static let headingStyles: Set<String> = ["title", "subtitle", "heading1", "heading2"]
+
+    /// The list of a paragraph format (nil: not a list).
+    static func textList(_ format: ParagraphFormat) -> NSTextList? {
+        let list: NSTextList
+        switch format.list {
+        case .none: return nil
+        case .bullet: list = NSTextList(markerFormat: .disc, options: 0)
+        case .numbered: list = NSTextList(markerFormat: .decimal, options: 0)
+        case .lettered: list = NSTextList(markerFormat: .lowercaseAlpha, options: 0)
+        case .task: list = NSTextList(markerFormat: format.checked == true ? doneMarker : taskMarker, options: 0)
+        }
+        if let start = format.listStart, start > 1 { list.startingItemNumber = start }
+        return list
+    }
+
     static func attributed(_ rich: RichText, base: BlockStyle) -> NSAttributedString {
         let output = NSMutableAttributedString(string: "")
         for run in rich.runs {
@@ -56,7 +79,13 @@ enum TextBridge {
             if let format = style.paragraph {
                 paragraph.lineSpacing = format.lineSpacing; paragraph.paragraphSpacing = format.paragraphSpacing
                 paragraph.headIndent = format.headIndent; paragraph.firstLineHeadIndent = format.firstLineIndent
-                if format.list != .none { paragraph.textLists = [NSTextList(markerFormat: format.list == .bullet ? .disc : .decimal, options: 0)] }
+                if let list = textList(format) { paragraph.textLists = [list] }
+                if let tail = format.tailIndent, tail > 0 { paragraph.tailIndent = -tail }
+                paragraph.defaultTabInterval = ParagraphFormat.defaultTabInterval
+                paragraph.tabStops = (format.tabStops ?? []).map { NSTextTab(textAlignment: .left, location: $0) }
+            } else {
+                paragraph.defaultTabInterval = ParagraphFormat.defaultTabInterval
+                paragraph.tabStops = []
             }
             switch style.alignment {
             case .center: paragraph.alignment = .center
@@ -72,6 +101,7 @@ enum TextBridge {
             if style.baseline == .superscript { attributes[.baselineOffset] = font.pointSize * 0.35 }
             if style.baseline == .subscript { attributes[.baselineOffset] = -font.pointSize * 0.2 }
             if let named = style.namedStyle { attributes[.gotItNamedStyle] = named }
+            if style.paragraph?.keepWithNext == true { attributes[.gotItKeepWithNext] = NSNumber(value: true) }
             output.append(NSAttributedString(string: run.text, attributes: attributes))
         }
         return output
@@ -177,9 +207,24 @@ enum TextBridge {
             let offset = ownBaselineOffset(attributes)
             // Only web, e-mail and note links are kept (pasted text can carry any address).
             let link = ((attributes[.link] as? URL)?.absoluteString ?? (attributes[.link] as? String)).flatMap { NoteLinks.isAllowed($0) ? $0 : nil }
-            let list: TextListKind = paragraph?.textLists.first.map { $0.markerFormat == .decimal ? .numbered : .bullet } ?? .none
+            let textList = paragraph?.textLists.first
+            var list = TextListKind.none
+            var checked: Bool?
+            if let marker = textList?.markerFormat {
+                if marker == .decimal { list = .numbered }
+                else if marker == .lowercaseAlpha { list = .lettered }
+                else if isTaskMarker(marker) { list = .task; checked = marker == doneMarker ? true : nil }
+                else { list = .bullet }
+            }
+            let start = (textList?.startingItemNumber ?? 1) > 1 ? textList?.startingItemNumber : nil
+            let tail = (paragraph?.tailIndent ?? 0) < 0 ? Double(-(paragraph?.tailIndent ?? 0)) : nil
+            // The system's own stops (every 28 pt, in text that never had ours) are not the user's.
+            var stops = (paragraph?.tabStops ?? []).map { Double($0.location) }
+            if stops == NSParagraphStyle.default.tabStops.map({ Double($0.location) }) { stops = [] }
+            let keep = (attributes[.gotItKeepWithNext] as? NSNumber)?.boolValue == true ? true : nil
             let format = ParagraphFormat(lineSpacing: Double(paragraph?.lineSpacing ?? 0), paragraphSpacing: Double(paragraph?.paragraphSpacing ?? 0),
-                                         headIndent: Double(paragraph?.headIndent ?? 0), firstLineIndent: Double(paragraph?.firstLineHeadIndent ?? 0), list: list)
+                                         headIndent: Double(paragraph?.headIndent ?? 0), firstLineIndent: Double(paragraph?.firstLineHeadIndent ?? 0), list: list,
+                                         tailIndent: tail, tabStops: stops.isEmpty ? nil : stops, keepWithNext: keep, checked: checked, listStart: start)
             let style = BlockStyle(fontName: TextBridge.storedName(of: font), fontSize: font.map { Double($0.pointSize) },
                 bold: font?.fontDescriptor.symbolicTraits.contains(.traitBold), italic: font?.fontDescriptor.symbolicTraits.contains(.traitItalic),
                 foreground: (attributes[.foregroundColor] as? UIColor)?.hex, background: (attributes[.backgroundColor] as? UIColor)?.hex,
@@ -190,6 +235,20 @@ enum TextBridge {
             runs.append(TextRun(text.attributedSubstring(from: range).string, style: style))
         }
         return RichText(runs: runs)
+    }
+}
+
+/// Dash patterns of lines, shapes and connectors (dotted lines use round caps).
+@MainActor enum LineDashing {
+    static func apply(_ dash: LineDash?, to path: UIBezierPath, width: CGFloat) {
+        guard let pattern = (dash ?? .solid).pattern(width: Double(width)) else { return }
+        let values = pattern.map { CGFloat($0) }
+        path.setLineDash(values, count: values.count, phase: 0)
+        if dash == .dotted { path.lineCapStyle = .round }
+    }
+    static func apply(_ dash: LineDash?, to layer: CAShapeLayer, width: CGFloat) {
+        layer.lineDashPattern = (dash ?? .solid).pattern(width: Double(width))?.map { NSNumber(value: $0) }
+        layer.lineCap = dash == .dotted ? .round : .butt
     }
 }
 
@@ -245,7 +304,7 @@ extension UIColor {
 @MainActor
 final class CanvasObjectView: UIView, UIContextMenuInteractionDelegate {
     var id: UUID?
-    var block: CanvasBlock?
+    var block: CanvasBlock? { didSet { setNeedsLayout() } }
     var asset: UIImage?
     var note: NoteCardPresentation?
     /// Audio blocks: length, position (0…1) and whether it is playing.
@@ -253,6 +312,46 @@ final class CanvasObjectView: UIView, UIContextMenuInteractionDelegate {
     var audioProgress: Double = 0 { didSet { if audioProgress != oldValue { setNeedsDisplay() } } }
     var audioPlaying = false { didSet { if audioPlaying != oldValue { setNeedsDisplay() } } }
     var onMenu: (() -> UIMenu)?
+    /// The caption of an image, under it (outside the object's frame, so the picture keeps its size).
+    private var captionLabel: UILabel?
+    static let captionFont = UIFont.italicSystemFont(ofSize: 12)
+    static let captionColor = UIColor(red: 0.29, green: 0.33, blue: 0.39, alpha: 1)
+    /// Draws an image's caption centred under `rect` (pages exported or previewed).
+    static func drawCaption(_ caption: String, below rect: CGRect) {
+        let centered = NSMutableParagraphStyle(); centered.alignment = .center
+        let attributes: [NSAttributedString.Key: Any] = [.font: captionFont, .foregroundColor: captionColor, .paragraphStyle: centered]
+        let height = (caption as NSString).boundingRect(with: CGSize(width: rect.width, height: 400), options: .usesLineFragmentOrigin, attributes: attributes, context: nil).height
+        (caption as NSString).draw(with: CGRect(x: rect.minX, y: rect.maxY + 4, width: rect.width, height: ceil(height)), options: .usesLineFragmentOrigin, attributes: attributes, context: nil)
+    }
+    /// The caption of `block` (images and stickers), nil when it has none.
+    static func caption(of block: CanvasBlock?) -> String? {
+        guard let block else { return nil }
+        switch block.content {
+        case .image(let ref), .sticker(let ref):
+            let text = (ref.caption ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return text.isEmpty ? nil : text
+        default: return nil
+        }
+    }
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if let caption = Self.caption(of: block) {
+            let label = captionLabel ?? {
+                let label = UILabel()
+                label.font = Self.captionFont; label.textColor = Self.captionColor
+                label.textAlignment = .center; label.numberOfLines = 0
+                label.accessibilityIdentifier = "imageCaption"
+                addSubview(label); captionLabel = label
+                return label
+            }()
+            label.isHidden = false
+            label.text = caption
+            let size = label.sizeThatFits(CGSize(width: bounds.width, height: 400))
+            label.frame = CGRect(x: 0, y: bounds.height + 4, width: bounds.width, height: ceil(size.height))
+        } else {
+            captionLabel?.isHidden = true; captionLabel?.text = nil
+        }
+    }
     /// Where the context menu was invoked, in this view's coordinates (tables use it to
     /// know which row/column the menu acts on).
     var menuLocation: CGPoint?
@@ -336,6 +435,7 @@ final class CanvasObjectView: UIView, UIContextMenuInteractionDelegate {
                 path.move(to: CGPoint(x: first.x * sx, y: first.y * sy)); path.addLine(to: CGPoint(x: last.x * sx, y: last.y * sy))
             }
             if let fill = shape.fill, shape.kind != .line, shape.kind != .arrow { UIColor(hex: fill).setFill(); path.fill() }
+            LineDashing.apply(shape.dash, to: path, width: shape.lineWidth)
             UIColor(hex: shape.stroke).setStroke(); path.lineWidth = shape.lineWidth; path.stroke()
             accessibilityLabel = "Forma \(shape.kind.rawValue)"
         case .ink(let stroke):
@@ -542,6 +642,7 @@ final class ConnectionView: UIView, UIContextMenuInteractionDelegate {
         let style = relation?.style ?? .init()
         let line = path
         if isChronology { line.setLineDash([5, 5], count: 2, phase: 0) }
+        else { LineDashing.apply(style.dash, to: line, width: style.width) }
         UIColor(hex: style.color).setStroke(); line.lineWidth = style.width; line.stroke()
         if style.arrowAtEnd, let end = points.last, let previous = points.dropLast().last {
             let angle = atan2(end.y - previous.y, end.x - previous.x)
@@ -554,9 +655,15 @@ final class ConnectionView: UIView, UIContextMenuInteractionDelegate {
         UIContextMenuConfiguration(actionProvider: { [weak self] _ in
             guard let self, let relation = self.relation else { return nil }
             let colors = [("Azul", "#2563EB"), ("Verde", "#16A34A"), ("Coral", "#F97316"), ("Preto", "#111827")]
+            let current = relation.style?.dash ?? .solid
+            let dashes = UIMenu(title: "Tipo de linha", image: UIImage(systemName: "line.diagonal"), children: LineDash.allCases.map { dash in
+                UIAction(title: dash.title, state: dash == current ? .on : .off) { _ in
+                    var changed = relation; var style = changed.style ?? .init(); style.dash = dash == .solid ? nil : dash; changed.style = style; self.onUpdate?(changed)
+                }
+            })
             return UIMenu(children: colors.map { name, color in
                 UIAction(title: name) { _ in var changed = relation; var style = changed.style ?? .init(); style.color = color; changed.style = style; self.onUpdate?(changed) }
-            } + [UIAction(title: "Excluir conexão", attributes: .destructive) { _ in self.onDelete?() }])
+            } + [dashes, UIAction(title: "Excluir conexão", attributes: .destructive) { _ in self.onDelete?() }])
         })
     }
 }

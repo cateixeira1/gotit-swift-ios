@@ -60,8 +60,12 @@ public struct TextFlowFocus {
         // Notebook paper: the story is laid out on the paper's lines, each box starting on a band.
         let ruling = document.followsRuledLines(first.id) ? document.canvas.ruledLines : nil
         if let ruling { TextBridge.rule(text, lines: ruling) }
-        let storage = NSTextStorage(attributedString: text)
-        let manager = NSLayoutManager(); storage.addLayoutManager(manager)
+        let total = text.length
+        // A page cut before a title (kept with the next paragraph) lays the rest out afresh from
+        // the cut: `base` is where the current layout starts in the story.
+        var storage = NSTextStorage(attributedString: text)
+        var manager = NSLayoutManager(); storage.addLayoutManager(manager)
+        var base = 0
         var commands: [DocumentCommand] = [], used: [CanvasBlock] = []
         var focus = TextFlowFocus(blockID: first.id, pageID: firstPage, range: .init(location: 0, length: 0))
         var focusFound = false
@@ -111,14 +115,24 @@ public struct TextFlowFocus {
             }
             manager.addTextContainer(container); manager.ensureLayout(for: container)
             let glyphs = manager.glyphRange(for: container)
-            let range = manager.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
-            guard range.length > 0 || storage.length == 0 else {
+            let local = manager.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+            var range = NSRange(location: local.location + base, length: local.length)
+            guard range.length > 0 || total == 0 else {
                 throw DocumentError.invalid("A área de texto não comporta uma linha. Aumente o bloco ou reduza a fonte.")
             }
-            let end = NSMaxRange(range)
-            guard end > offset || storage.length == 0 else { throw DocumentError.invalid("Text layout made no progress") }
-            fragment.content = .text(TextBridge.richText(storage.attributedSubstring(from: range)))
-            if end == storage.length {
+            var end = NSMaxRange(range)
+            guard end > offset || total == 0 else { throw DocumentError.invalid("Text layout made no progress") }
+            // A title (or a paragraph marked "manter com o seguinte") never ends a page: it goes to
+            // the next one with the paragraph it belongs to, unless it is all the page holds.
+            let cut = keepWithNextCut(text, pageStart: range.location, pageEnd: end)
+            if cut < end {
+                range.length = cut - range.location; end = cut
+                storage = NSTextStorage(attributedString: text.attributedSubstring(from: NSRange(location: cut, length: total - cut)))
+                manager = NSLayoutManager(); storage.addLayoutManager(manager)
+                base = cut
+            }
+            fragment.content = .text(TextBridge.richText(text.attributedSubstring(from: range)))
+            if end == total {
                 // Last box: as tall as its text plus one line of room for the next keystroke.
                 let used = manager.usedRect(for: container)
                 fragment.layout.frame.height = min(available, max(minimumBoxHeight, Double(ceil(used.maxY)) + 8 + lead + 24))
@@ -128,14 +142,14 @@ public struct TextFlowFocus {
             if index >= fragments.count { commands.append(.insertBlock(fragment)) }
             else if fragment != fragments[index] { commands.append(.replaceBlock(fragment)) }   // unchanged pages are not rewritten
             used.append(fragment)
-            if globalCaret >= range.location && (globalCaret < end || end == storage.length) {
+            if globalCaret >= range.location && (globalCaret < end || end == total) {
                 focus = .init(blockID: fragment.id, pageID: page,
                     range: .init(location: min(range.length, max(0, globalCaret - range.location)), length: min(selection.length, max(0, end - globalCaret))))
                 focusFound = true
             }
             offset = end; previousPage = page
             // This page ends where it ended before: the rest of the story is laid out as it was.
-            if incremental, index >= edited, index + 1 < fragments.count, let before = oldEnds[index], end == before + delta, end < storage.length {
+            if incremental, index >= edited, index + 1 < fragments.count, let before = oldEnds[index], end == before + delta, end < total {
                 if !focusFound, globalCaret >= end, let next = fragments.dropFirst(index + 1).first {
                     focus = .init(blockID: next.id, pageID: document.pageID(for: next.id) ?? page,
                                   range: .init(location: min(length(next), globalCaret - end), length: 0))
@@ -147,7 +161,7 @@ public struct TextFlowFocus {
                 break
             }
             index += 1
-        } while offset < storage.length
+        } while offset < total
         if stoppedEarly { return .init(commands: commands, focus: focusWithText(focus, used: used)) }
         let unused = fragments.dropFirst(startIndex + used.count)
         for fragment in unused { commands.append(.removeSubtree(fragment.id)) }
@@ -158,6 +172,31 @@ public struct TextFlowFocus {
             if !document.blocks.contains(where: { document.pageID(for: $0.id) == page && !removedIDs.contains($0.id) }) { commands.append(.removePage(page)) }
         }
         return .init(commands: commands, focus: focusWithText(focus, used: used))
+    }
+
+    /// Where a page ending at `pageEnd` must end instead so that no paragraph kept with the next
+    /// one (titles, signature lines, "manter com o seguinte") is the last on it: before the chain
+    /// of such paragraphs at its end, if the page holds anything else.
+    static func keepWithNextCut(_ text: NSAttributedString, pageStart: Int, pageEnd: Int) -> Int {
+        guard pageEnd < text.length, pageEnd > pageStart else { return pageEnd }
+        let ns = text.string as NSString
+        var cut = pageEnd
+        while cut > pageStart {
+            let paragraph = ns.paragraphRange(for: NSRange(location: cut - 1, length: 0))
+            guard NSMaxRange(paragraph) == cut, paragraph.location > pageStart, keepsWithNext(text, paragraph) else { break }
+            cut = paragraph.location
+        }
+        return cut
+    }
+
+    static func keepsWithNext(_ text: NSAttributedString, _ paragraph: NSRange) -> Bool {
+        guard paragraph.length > 0, paragraph.location < text.length else { return false }
+        let ns = text.string as NSString
+        // An empty line is not a title.
+        guard ns.substring(with: paragraph).contains(where: { !$0.isWhitespace }) else { return false }
+        if (text.attribute(.gotItKeepWithNext, at: paragraph.location, effectiveRange: nil) as? NSNumber)?.boolValue == true { return true }
+        if let named = text.attribute(.gotItNamedStyle, at: paragraph.location, effectiveRange: nil) as? String { return TextBridge.headingStyles.contains(named) }
+        return false
     }
 
     private static func focusWithText(_ focus: TextFlowFocus, used: [CanvasBlock]) -> TextFlowFocus {
@@ -178,6 +217,10 @@ public enum StoryEdit {
     case delete
     /// Bold, italic, underline, strike-through, colour, highlight, font or size on the selection.
     case format(TextEditingAction)
+    /// Any change of the whole story text (a citation and its references, corrections of the
+    /// review): gets the story and the selection, returns where the caret goes. `extra` commands
+    /// go in the same step of undo.
+    case custom(@MainActor (NSMutableAttributedString, NSRange) -> NSRange, extra: [DocumentCommand])
 }
 
 /// Edits a story as one text: its fragments are joined, the edit is applied to the joined text,
@@ -215,11 +258,16 @@ public enum StoryEdit {
         case .format(let action):
             format(text, selection, action)
             caret = selection
+        case .custom(let change, _):
+            caret = change(text, selection)
+            caret.location = min(max(0, caret.location), text.length)
+            caret.length = min(max(0, caret.length), text.length - caret.location)
         }
         // Everything in the first fragment, the others emptied: laying the story out again from the
         // start puts each page's share back, reusing the same boxes and removing the ones left over.
         var working = document
         var commands: [DocumentCommand] = []
+        if case .custom(_, let extra) = edit { commands += extra }
         for fragment in fragments.dropFirst() {
             var emptied = fragment; emptied.content = .text(RichText(""))
             commands.append(.replaceBlock(emptied))

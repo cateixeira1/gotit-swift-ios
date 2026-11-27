@@ -22,10 +22,18 @@ enum AssistantModel {
 /// Writes text from a prompt, a piece at a time.
 protocol TextGenerator: Sendable {
     func generate(system: String, prompt: String, maxTokens: Int) -> AsyncThrowingStream<String, Error>
+    /// The same, with a sampling temperature (the review asks for 0.1: corrections, not style).
+    func generate(system: String, prompt: String, maxTokens: Int, temperature: Double) -> AsyncThrowingStream<String, Error>
     /// Frees the model's memory; the next `generate` loads it again.
     func close() async
     /// Where it runs once loaded ("GPU", "CPU"), nil before.
     func backend() async -> String?
+}
+
+extension TextGenerator {
+    func generate(system: String, prompt: String, maxTokens: Int, temperature: Double) -> AsyncThrowingStream<String, Error> {
+        generate(system: system, prompt: prompt, maxTokens: maxTokens)
+    }
 }
 
 #if canImport(LiteRTLM)
@@ -58,23 +66,42 @@ actor LiteRTGenerator: TextGenerator {
     func backend() -> String? { running }
 
     nonisolated func generate(system: String, prompt: String, maxTokens: Int) -> AsyncThrowingStream<String, Error> {
+        generate(system: system, prompt: prompt, maxTokens: maxTokens, temperature: 0.3)
+    }
+
+    nonisolated func generate(system: String, prompt: String, maxTokens: Int, temperature: Double) -> AsyncThrowingStream<String, Error> {
         AsyncThrowingStream { continuation in
-            let task = Task { await self.run(system: system, prompt: prompt, maxTokens: maxTokens, into: continuation) }
+            let task = Task { await self.run(system: system, prompt: prompt, maxTokens: maxTokens, temperature: temperature, into: continuation) }
             continuation.onTermination = { _ in task.cancel() }
         }
     }
 
-    private func run(system: String, prompt: String, maxTokens: Int, into continuation: AsyncThrowingStream<String, Error>.Continuation) async {
+    /// Speculative decoding (MTP): Gemma 4 E2B proposes several tokens at once and checks them;
+    /// the text is the same, about 1.3–1.9× faster (measured on Windows with the same model and
+    /// runtime). Turned off for good if the runtime refuses it.
+    private var speculative = true
+
+    private func conversation(_ engine: Engine, system: String, temperature: Double) async throws -> Conversation {
+        func config(_ mtp: Bool) throws -> ConversationConfig {
+            try ConversationConfig(systemMessage: Message(system, role: .system),
+                                   samplerConfig: SamplerConfig(topK: 64, topP: 0.95, temperature: Float(temperature)),
+                                   thinkingConfig: ThinkingConfig(enableThinking: false),
+                                   speculativeDecodingConfig: mtp ? SpeculativeDecodingConfig(mode: .on) : nil)
+        }
+        if speculative {
+            do { return try await engine.createConversation(with: config(true)) } catch { speculative = false }
+        }
+        return try await engine.createConversation(with: config(false))
+    }
+
+    private func run(system: String, prompt: String, maxTokens: Int, temperature: Double, into continuation: AsyncThrowingStream<String, Error>.Continuation) async {
         var attempt = 0
         while true {
             var wrote = false
             do {
                 previous = nil
                 let engine = try await ready()
-                let config = try ConversationConfig(systemMessage: Message(system, role: .system),
-                                                    samplerConfig: SamplerConfig(topK: 64, topP: 0.95, temperature: 0.3),
-                                                    thinkingConfig: ThinkingConfig(enableThinking: false))
-                let conversation = try await engine.createConversation(with: config)
+                let conversation = try await self.conversation(engine, system: system, temperature: temperature)
                 previous = conversation
                 for try await chunk in conversation.sendMessageStream(Message(prompt), maxOutputTokens: maxTokens) {
                     if Task.isCancelled { try? conversation.cancel(); break }
@@ -84,6 +111,8 @@ actor LiteRTGenerator: TextGenerator {
                 continuation.finish()
                 return
             } catch {
+                // Speculative decoding refused before any word: the same request without it.
+                if speculative, !wrote, !Task.isCancelled { speculative = false; continue }
                 // A failure before any word: load the model afresh once and try again.
                 guard retry, attempt == 0, !wrote, !Task.isCancelled else { continuation.finish(throwing: error); return }
                 attempt += 1
@@ -149,10 +178,10 @@ struct AssistantMessage: Identifiable, Equatable {
     /// The note a summary or questions are about (the answer can be inserted there).
     var documentID: UUID?
 
-    /// Sources the answer cites, in the order cited (all of them when it cites none).
+    /// Sources the answer cites, in the order cited (none when it cites none: an answer that says
+    /// it found nothing lists no sources).
     var cited: [(number: Int, source: AssistantPrompts.Source)] {
-        let numbers = AssistantPrompts.citations(in: text, count: sources.count)
-        return (numbers.isEmpty ? Array(sources.indices.map { $0 + 1 }) : numbers).map { ($0, sources[$0 - 1]) }
+        AssistantPrompts.citations(in: text, count: sources.count).map { ($0, sources[$0 - 1]) }
     }
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.id == rhs.id && lhs.text == rhs.text && lhs.status == rhs.status && lhs.failure == rhs.failure && lhs.sources == rhs.sources
@@ -301,8 +330,9 @@ final class Assistant {
         answer.noteWasCut = note.truncated
         answer.documentID = document.id
         if action == .questions {
+            // The questions first, all the answers at the end (for the person to test themselves).
             let prompt = AssistantPrompts.studyQuestions(title: document.title, text: note.text, truncated: note.truncated)
-            start(answer) { (prompt, []) }
+            start(answer, maxTokens: 900, finish: { $0.text = AssistantPrompts.quizLayout($0.text) }) { (prompt, []) }
             return
         }
         if action == .organize {
@@ -393,6 +423,22 @@ final class Assistant {
 
     /// Starts a new conversation.
     func clear() { cancel(); messages = [] }
+
+    /// The model's text for `prompt`, outside the conversation (the review of the text, filling
+    /// a citation's fields), a piece at a time; nil when the model is not on the device.
+    func generate(_ prompt: String, system: String = AssistantPrompts.system, maxTokens: Int, temperature: Double = 0.3) -> AsyncThrowingStream<String, Error>? {
+        guard install == .installed, let generator = generator ?? makeGenerator() else { return nil }
+        self.generator = generator
+        return generator.generate(system: system, prompt: prompt, maxTokens: maxTokens, temperature: temperature)
+    }
+
+    /// The whole answer for `prompt` (see `generate`).
+    func complete(_ prompt: String, system: String = AssistantPrompts.system, maxTokens: Int, temperature: Double = 0.2) async throws -> String? {
+        guard let stream = generate(prompt, system: system, maxTokens: maxTokens, temperature: temperature) else { return nil }
+        var answer = ""
+        for try await piece in stream { answer += piece }
+        return answer
+    }
 
     private func update(_ id: UUID?, _ change: (inout AssistantMessage) -> Void) {
         guard let id, let index = messages.firstIndex(where: { $0.id == id }) else { return }

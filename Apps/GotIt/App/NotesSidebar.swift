@@ -324,6 +324,11 @@ struct NotesSidebar: View {
                     .font(.footnote.weight(.semibold)).lineLimit(2).multilineTextAlignment(.center)
                 Text(summary.createdAt, format: .dateTime.day().month(.abbreviated).year(.twoDigits))
                     .font(.caption2).foregroundStyle(.secondary)
+                // Recents from every folder at the top of the menu: where each one is.
+                if model.currentFolder == nil, browsing == nil, let folder = summary.folderID {
+                    Label(model.folderName(folder), systemImage: "folder").font(.caption2).foregroundStyle(.secondary)
+                        .lineLimit(1).labelStyle(.titleAndIcon)
+                }
             }
             .frame(maxWidth: .infinity)
             .contentShape(Rectangle())

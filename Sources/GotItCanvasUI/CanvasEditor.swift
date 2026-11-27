@@ -81,6 +81,10 @@ public struct CanvasEditor: UIViewControllerRepresentable {
 /// covers hardware keyboards. Marked text (IME composition) is never intercepted.
 final class FlowTextView: UITextView {
     var backspaceAtStart: (() -> Bool)?
+    /// Backspace at the very start of a list item: the item leaves the list.
+    var listAtStart: (() -> Bool)?
+    /// Keeps the delegate of the to-do box and right-button gestures alive.
+    var writingGestures: WritingGestureDelegate?
     /// Story boxes grow with their text (pagination sizes them), so they never scroll their own
     /// content. Scrolling here hid the first lines whenever a line arrived before the box grew.
     /// Other text (inside a shape, say) keeps a fixed box and may scroll.
@@ -94,7 +98,7 @@ final class FlowTextView: UITextView {
     }
     override func deleteBackward() {
         if selectedRange.location == 0, selectedRange.length == 0, markedTextRange == nil,
-           backspaceAtStart?() == true { return }
+           listAtStart?() == true || backspaceAtStart?() == true { return }
         super.deleteBackward()
     }
     /// Ending a composition (choosing a kana candidate, the accent of a dead key on a hardware
@@ -116,9 +120,9 @@ final class FlowTextView: UITextView {
 
 @MainActor
 public final class CanvasViewController: UIViewController, UIScrollViewDelegate, UITextViewDelegate, UIGestureRecognizerDelegate, UIContextMenuInteractionDelegate, PKCanvasViewDelegate, UIPopoverPresentationControllerDelegate, @preconcurrency UIEditMenuInteractionDelegate {
-    private var configuration: CanvasEditor
+    var configuration: CanvasEditor
     private let scroll = UIScrollView()
-    private let surface = UIView()
+    let surface = UIView()
     private let ink = PKCanvasView()
     /// Header, footer and page number, behind the page's objects.
     let bands = PageBandsView()
@@ -129,7 +133,7 @@ public final class CanvasViewController: UIViewController, UIScrollViewDelegate,
     private var alignmentSnap = AlignmentGuides.Snap.none
     private let alignmentFeedback = UISelectionFeedbackGenerator()
     private let ruler = PageRuler()
-    private weak var activeText: UITextView?
+    weak var activeText: UITextView?
     private var applyingDrawing = false
     private var usingTool = false
     /// What the saved drawing holds, stroke by stroke (see `DrawingStorage.fingerprint`), and how
@@ -168,15 +172,19 @@ public final class CanvasViewController: UIViewController, UIScrollViewDelegate,
     private var loadedDrawingHash: String?
     private var fitted = false
     private var inkToolSignature = ""
-    private var pendingFocusID: UUID?
+    var pendingFocusID: UUID?
     private var rendering = false
     private var textPool: [UITextView] = []
     private var objectPool: [CanvasObjectView] = []
-    private var selectedObjectID: UUID?
+    var selectedObjectID: UUID?
     /// Image being cropped with handles; cleared when the selection moves elsewhere.
     private var croppingID: UUID?
     /// Inline editor for one table cell; lives on the surface, above the table.
-    private var cellEditor: UITextView?
+    var cellEditor: UITextView?
+    /// A click below the note's text waiting for the first key (see `clickAndType`).
+    var pendingClick: PendingClick?
+    /// Where a drag with the right button started (highlighting).
+    var secondaryHighlightStart: Int?
     private var editingCell: (block: UUID, row: Int, column: Int)?
     private var selectionOverlay: SelectionHandles?
     /// Row/column picked by tapping its first cell; shows its tint and resize handle.
@@ -191,19 +199,19 @@ public final class CanvasViewController: UIViewController, UIScrollViewDelegate,
     }()
     public var realizedBlockViewCount: Int { blockViews.count }
     public var recycledBlockViewCount: Int { textPool.count + objectPool.count }
-    private var blockViews: [UUID: UIView] = [:]
-    private var textIDs: [ObjectIdentifier: UUID] = [:]
+    var blockViews: [UUID: UIView] = [:]
+    var textIDs: [ObjectIdentifier: UUID] = [:]
     private var connectionViews: [UIView] = []
     private var frames: [UUID: LogicalRect] = [:]
     private var connectingFrom: UUID?
     private var movingID: UUID?
     private var moveOrigin = CGPoint.zero
-    private var typingGroup: String?
+    var typingGroup: String?
     private var typingBlock: UUID?
     private var typingCaret: Int?
     private var typingTime = Date.distantPast
     private var typingStarted = Date.distantPast
-    private var pendingTyping = false
+    var pendingTyping = false
 
     /// Embedded pages live inside PagedCanvasViewController, which owns scrolling, zoom,
     /// the ruler and toolbar routing. The page itself is laid out at its logical size.
@@ -212,6 +220,18 @@ public final class CanvasViewController: UIViewController, UIScrollViewDelegate,
         self.configuration = configuration; self.embedded = embedded; super.init(nibName: nil, bundle: nil)
     }
     var hasActiveText: Bool { activeText != nil || cellEditor != nil }
+    /// The selection (or caret) in the box being edited, in its story's coordinates.
+    func selectedPassage() -> CapturedSelection? {
+        guard let text = activeText, text !== cellEditor, let id = textIDs[ObjectIdentifier(text)],
+              NSMaxRange(text.selectedRange) <= text.textStorage.length else { return nil }
+        let local = text.selectedRange
+        let fragment = configuration.session?.fragmentRanges[id] ?? (story: id, range: NSRange(location: 0, length: text.textStorage.length))
+        let storage = text.textStorage
+        let font = storage.length > 0 ? storage.attribute(.font, at: min(local.location, storage.length - 1), effectiveRange: nil) as? UIFont : text.typingAttributes[.font] as? UIFont
+        return CapturedSelection(story: fragment.story, range: NSRange(location: fragment.range.location + local.location, length: local.length),
+                                 passage: (storage.string as NSString).substring(with: local), font: font ?? TextBridge.font(named: nil, size: 18),
+                                 column: text.textContainer.size.width - 2 * text.textContainer.lineFragmentPadding)
+    }
     func performAction(_ action: TextEditingAction) { perform(action) }
     required init?(coder: NSCoder) { fatalError("Use CanvasEditor") }
 
@@ -284,7 +304,7 @@ public final class CanvasViewController: UIViewController, UIScrollViewDelegate,
         if isViewLoaded { render() }
     }
 
-    private func render() {
+    func render() {
         guard !rendering else { return }
         rendering = true
         defer { rendering = false }
@@ -510,7 +530,7 @@ public final class CanvasViewController: UIViewController, UIScrollViewDelegate,
                 var rect = block.layout.frame
                 var width = max(24, rect.width + (left ? -dx : dx))
                 var height = max(24, rect.height + (top ? -dy : dy))
-                if CanvasTransforms.keepsAspectRatio(block.content) {
+                if CanvasTransforms.keepsAspectRatio(block.content), !handles.freeAspect {
                     // Photos, stickers and PDFs scale without distortion; cropping is "Recortar com alças".
                     let fitted = CanvasTransforms.proportionalSize(from: rect, proposedWidth: width, proposedHeight: height)
                     width = fitted.width; height = fitted.height
@@ -533,6 +553,37 @@ public final class CanvasViewController: UIViewController, UIScrollViewDelegate,
                     self.showBandGuides(for: CGRect(x: rect.x, y: rect.y, width: rect.width, height: rect.height))
                 }
                 if ended { self.bandGuides.hide() }
+            }
+            // Side pills stretch in one direction only, pictures included (Canva-like).
+            handles.onStretch = { [weak self, weak handles] dx, dy, edge, ended in
+                guard let self, let handles else { return }
+                var rect = block.layout.frame
+                switch edge {
+                case .left: let width = max(24, rect.width - dx); rect.x += rect.width - width; rect.width = width
+                case .right: rect.width = max(24, rect.width + dx)
+                case .top: let height = max(24, rect.height - dy); rect.y += rect.height - height; rect.height = height
+                case .bottom: rect.height = max(24, rect.height + dy)
+                }
+                if ended {
+                    self.bandGuides.hide()
+                    guard rect != block.layout.frame else { self.render(); return }
+                    do {
+                        var commands = try CanvasTransforms.resize(id, width: rect.width, height: rect.height, in: self.configuration.document)
+                        commands = commands.map { command in
+                            if case .replaceBlock(var changed) = command, changed.id == id {
+                                changed.layout.frame.x = rect.x; changed.layout.frame.y = rect.y; return .replaceBlock(changed)
+                            }; return command
+                        }
+                        self.configuration.onCommands(commands)
+                    } catch { self.configuration.onError(error) }
+                } else {
+                    let old = block.layout.frame
+                    object.bounds.size = CGSize(width: rect.width, height: rect.height)
+                    object.center = CGPoint(x: object.center.x + (rect.midX - (old.x + old.width / 2)), y: object.center.y + (rect.midY - (old.y + old.height / 2)))
+                    handles.bounds.size = object.bounds.size; handles.center = object.center; handles.setNeedsLayout()
+                    object.setNeedsDisplay()
+                    self.showBandGuides(for: CGRect(x: rect.x, y: rect.y, width: rect.width, height: rect.height))
+                }
             }
             surface.addSubview(handles); selectionOverlay = handles
             }
@@ -616,6 +667,7 @@ public final class CanvasViewController: UIViewController, UIScrollViewDelegate,
         guard !embedded else { return }
         configuration.session?.handler = { [weak self] action in self?.perform(action) }
         configuration.session?.focusRouter = { [weak self] focus in self?.claimFocus(focus) ?? false }
+        configuration.session?.selectedText = { [weak self] in self?.selectedPassage() }
     }
 
     private func fitPage() {
@@ -680,7 +732,7 @@ public final class CanvasViewController: UIViewController, UIScrollViewDelegate,
         case .lineSpacing(let value): paragraph(text) { $0.lineSpacing = value }
         case .link: insertLink(text)
         case .find: text.findInteraction?.presentFindNavigator(showingReplace: true)
-        default: break
+        default: performWriting(action, in: text)
         }
         syncFormat(text)
     }
@@ -701,7 +753,7 @@ public final class CanvasViewController: UIViewController, UIScrollViewDelegate,
 
     /// Tells the toolbars the font, size and styles where the caret is (what typing will use) or
     /// at the selection's start.
-    private func syncFormat(_ text: UITextView) {
+    func syncFormat(_ text: UITextView) {
         let storage = text.textStorage
         var attributes = text.selectedRange.length > 0 && text.selectedRange.location < storage.length
             ? storage.attributes(at: text.selectedRange.location, effectiveRange: nil) : text.typingAttributes
@@ -713,10 +765,11 @@ public final class CanvasViewController: UIViewController, UIScrollViewDelegate,
         }
         let state = TextFormatState(attributes)
         if configuration.session?.textFormat != state { configuration.session?.textFormat = state }
+        if text === activeText, text !== cellEditor { configuration.session?.ruler = rulerState(for: text) }
         (text.inputAccessoryView as? KeyboardBar)?.show(state)
     }
 
-    private func toggle(_ text: UITextView, key: NSAttributedString.Key) {
+    func toggle(_ text: UITextView, key: NSAttributedString.Key) {
         let current = text.selectedRange.length > 0 ? text.textStorage.attribute(key, at: text.selectedRange.location, effectiveRange: nil) : text.typingAttributes[key]
         format(text, key: key, value: (current as? Int ?? 0) == 0 ? NSUnderlineStyle.single.rawValue : 0)
     }
@@ -1033,6 +1086,25 @@ public final class CanvasViewController: UIViewController, UIScrollViewDelegate,
         if let reused = textPool.popLast() { textIDs[ObjectIdentifier(reused)] = id; return reused }
         let text = FlowTextView(usingTextLayoutManager: true)
         text.backspaceAtStart = { [weak self, weak text] in self?.backspaceAcrossFragments(text) ?? false }
+        text.listAtStart = { [weak self, weak text] in
+            guard let self, let text else { return false }
+            return self.leaveListAtStart(text)
+        }
+        let gestures = WritingGestureDelegate()
+        let boxTap = UITapGestureRecognizer(target: self, action: #selector(tapTaskBox(_:)))
+        boxTap.delegate = gestures
+        gestures.shouldBegin = { [weak self, weak text] gesture in
+            guard let self, let text else { return false }
+            if gesture === boxTap { return self.taskParagraph(in: text, at: gesture.location(in: text)) != nil }
+            return true
+        }
+        text.addGestureRecognizer(boxTap)
+        let rightDrag = UIPanGestureRecognizer(target: self, action: #selector(highlightWithSecondaryButton(_:)))
+        rightDrag.buttonMaskRequired = .secondary
+        rightDrag.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)]
+        rightDrag.delegate = gestures
+        text.addGestureRecognizer(rightDrag)
+        text.writingGestures = gestures
         text.storyCommand = { [weak self, weak text] selector in
             guard let self, let text, let id = self.textIDs[ObjectIdentifier(text)] else { return false }
             return self.configuration.session?.storyCommand?(selector, id) ?? false
@@ -1071,6 +1143,9 @@ public final class CanvasViewController: UIViewController, UIScrollViewDelegate,
         }
         bar.add("list.number", "Lista numerada", toggle: \.numberedList) { [weak self, weak text] in
             if let text { self?.paragraph(text) { $0.textLists = $0.textLists.first?.markerFormat == .decimal ? [] : [NSTextList(markerFormat: .decimal, options: 0)] } }
+        }
+        bar.add("checklist", "Lista de tarefas", toggle: \.taskList) { [weak self, weak text] in
+            if let text { self?.performWriting(.taskList, in: text); self?.syncFormat(text) }
         }
         bar.add(menu: textMenu(text), symbol: "ellipsis.circle", label: "Mais")
         bar.done = { [weak text] in text?.resignFirstResponder() }
@@ -1125,6 +1200,7 @@ public final class CanvasViewController: UIViewController, UIScrollViewDelegate,
             if range.length == 0, !text.isEmpty { session.queuedInput.append(.insert(text)); return false }
             if range.length == 1, text.isEmpty { session.queuedInput.append(.deleteBackward); return false }
         }
+        if handleTypingRule(textView, range: range, text: text) { return false }
         if typingBlock != id || typingCaret != textView.selectedRange.location || textView.selectedRange.length > 0 ||
            now.timeIntervalSince(typingTime) > 1 || now.timeIntervalSince(typingStarted) > 5 || text.count > 1 {
             typingGroup = UUID().uuidString; typingStarted = now
@@ -1141,7 +1217,8 @@ public final class CanvasViewController: UIViewController, UIScrollViewDelegate,
             if activeText === textView { activeText = nil; configuration.session?.hasTextSelection = false }
             commitCell(); return
         }
-        if activeText === textView { activeText = nil; configuration.session?.hasTextSelection = false }
+        if activeText === textView { activeText = nil; configuration.session?.hasTextSelection = false; configuration.session?.ruler = nil }
+        if pendingClick?.textView === textView { cancelClickAndType() }
         typingGroup = nil; typingBlock = nil; typingCaret = nil; pendingTyping = false
         removeIfAbandoned(textView)
         // Leaving the text (a tap on the page, another tool) ends a selection across pages; moving
@@ -1204,6 +1281,8 @@ public final class CanvasViewController: UIViewController, UIScrollViewDelegate,
     }
 
     public func textViewDidChangeSelection(_ textView: UITextView) {
+        if let pending = pendingClick, pending.textView === textView,
+           textView.selectedRange != NSRange(location: textView.textStorage.length, length: 0) { cancelClickAndType() }
         guard textView.isFirstResponder else { return }
         syncAlignment(textView)
         syncStorySelection(from: textView)
@@ -1250,7 +1329,7 @@ public final class CanvasViewController: UIViewController, UIScrollViewDelegate,
 
     /// Links the selection to a note the user picks; with nothing selected, writes the note's
     /// title as the link.
-    private func linkNote(_ text: UITextView) {
+    func linkNote(_ text: UITextView) {
         guard let pick = configuration.onPickNote else { return }
         let range = text.selectedRange
         pick { [weak self, weak text] id, title in
@@ -1273,7 +1352,7 @@ public final class CanvasViewController: UIViewController, UIScrollViewDelegate,
     // MARK: Selection across pages
 
     /// Formats the selection across pages, if there is one.
-    private func storyFormat(_ action: TextEditingAction) -> Bool {
+    func storyFormat(_ action: TextEditingAction) -> Bool {
         guard let session = configuration.session, let selection = session.storySelection, let edit = session.storyEdit else { return false }
         edit(selection, .format(action)); return true
     }
@@ -1339,13 +1418,13 @@ public final class CanvasViewController: UIViewController, UIScrollViewDelegate,
         return nil
     }
 
-    private func format(_ text: UITextView, key: NSAttributedString.Key, value: Any) {
+    func format(_ text: UITextView, key: NSAttributedString.Key, value: Any) {
         defer { syncFormat(text) }
         if text.selectedRange.length == 0 { text.typingAttributes[key] = value; return }
         text.textStorage.addAttribute(key, value: value, range: text.selectedRange)
         textViewDidChange(text)
     }
-    private func resizeFont(_ text: UITextView, delta: CGFloat) {
+    func resizeFont(_ text: UITextView, delta: CGFloat) {
         let current = (text.typingAttributes[.font] as? UIFont) ?? TextBridge.font(named: nil, size: 18)
         format(text, key: .font, value: current.withSize(max(6, min(144, current.pointSize + delta))))
     }
@@ -1388,7 +1467,7 @@ public final class CanvasViewController: UIViewController, UIScrollViewDelegate,
     }
 
     /// Applies a named style to the paragraphs under the selection (or caret), like Word.
-    private func applyNamedStyle(_ text: UITextView, _ named: NamedStyle) {
+    func applyNamedStyle(_ text: UITextView, _ named: NamedStyle) {
         guard let id = textIDs[ObjectIdentifier(text)] else { return }
         let selection = text.selectedRange
         let styled = TextBridge.richText(text.attributedText)
@@ -1424,7 +1503,7 @@ public final class CanvasViewController: UIViewController, UIScrollViewDelegate,
         catch { configuration.onError(error) }
     }
 
-    private func paragraph(_ text: UITextView, update: (NSMutableParagraphStyle) -> Void) {
+    func paragraph(_ text: UITextView, update: (NSMutableParagraphStyle) -> Void) {
         let range = (text.text as NSString).paragraphRange(for: text.selectedRange)
         let existing = range.location < text.textStorage.length ? text.textStorage.attribute(.paragraphStyle, at: range.location, effectiveRange: nil) as? NSParagraphStyle : text.typingAttributes[.paragraphStyle] as? NSParagraphStyle
         let style = (existing?.mutableCopy() as? NSMutableParagraphStyle) ?? NSMutableParagraphStyle()
@@ -1635,6 +1714,8 @@ public final class CanvasViewController: UIViewController, UIScrollViewDelegate,
         // A simple note: a tap on the paper puts the caret at the end of its text, typing or not.
         if configuration.document.canvas.isSimpleNote { insertText(at: gesture.location(in: surface)); return }
         if let cellEditor { cellEditor.resignFirstResponder(); return }
+        // Below the note's text: the text continues where the tap was ("clicar e digitar").
+        if selectedObjectID == nil, clickAndType(at: gesture.location(in: surface)) { return }
         if let activeText { activeText.resignFirstResponder(); return }
         if selectedObjectID != nil { selectedObjectID = nil; croppingID = nil; render(); return }
         insertText(at: gesture.location(in: surface))
@@ -1660,7 +1741,7 @@ public final class CanvasViewController: UIViewController, UIScrollViewDelegate,
         insertText(at: point)
     }
 
-    private func insertText(at point: CGPoint) {
+    func insertText(at point: CGPoint) {
         // One line tall; pagination grows it with the text (down to the text area's bottom).
         // A note's text lives in the page's text area (Word's A4 margins in new notes): a tap in a
         // margin starts the text at the margin's edge.
@@ -2149,7 +2230,7 @@ public final class CanvasViewController: UIViewController, UIScrollViewDelegate,
         return [UIMenu(title: "Tabela", options: .displayInline, children: [add, row, column, look])]
     }
 
-    private var nextOrder: Int { (configuration.document.blocks.filter { $0.parentID == nil }.map(\.order).max() ?? -1) + 1 }
+    var nextOrder: Int { (configuration.document.blocks.filter { $0.parentID == nil }.map(\.order).max() ?? -1) + 1 }
 
     public func contextMenuInteraction(_ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
         // A simple note holds text only: nothing to insert on the page.
@@ -2232,6 +2313,18 @@ public final class CanvasViewController: UIViewController, UIScrollViewDelegate,
                 UIAction(title: name, handler: update { if case .shape(var shape) = $0.content { shape.stroke = color; $0.content = .shape(shape) } })
             }))
         }
+        if case .shape(let shape) = block.content, [.rectangle, .ellipse, .diamond, .triangle, .line, .arrow].contains(shape.kind) {
+            let current = shape.dash ?? .solid
+            actions.append(UIMenu(title: "Tipo de linha", image: UIImage(systemName: "line.diagonal"), children: LineDash.allCases.map { dash in
+                UIAction(title: dash.title, state: dash == current ? .on : .off,
+                         handler: update { if case .shape(var shape) = $0.content { shape.dash = dash == .solid ? nil : dash; $0.content = .shape(shape) } })
+            }))
+        }
+        if case .image(let reference) = block.content {
+            actions.insert(UIAction(title: (reference.caption ?? "").isEmpty ? "Legenda…" : "Editar legenda…", image: UIImage(systemName: "text.below.photo")) { [weak self] _ in
+                self?.editCaption(block)
+            }, at: 0)
+        }
         switch block.content {
         case .image, .sticker:
             if croppingID == id {
@@ -2306,6 +2399,26 @@ public final class CanvasViewController: UIViewController, UIScrollViewDelegate,
         present(alert, animated: true)
     }
 
+    /// The caption shown under an image (searchable; it goes into exported PDFs too).
+    private func editCaption(_ block: CanvasBlock) {
+        guard case .image(let reference) = block.content else { return }
+        let alert = UIAlertController(title: "Legenda", message: "Aparece embaixo da imagem.", preferredStyle: .alert)
+        alert.addTextField { $0.text = reference.caption; $0.placeholder = "Figura 1 — Descrição"; $0.autocapitalizationType = .sentences }
+        alert.addAction(UIAlertAction(title: "Cancelar", style: .cancel))
+        if !(reference.caption ?? "").isEmpty {
+            alert.addAction(UIAlertAction(title: "Remover", style: .destructive) { [weak self] _ in
+                var changed = block; var ref = reference; ref.caption = nil; changed.content = .image(ref)
+                self?.configuration.onCommands([.replaceBlock(changed)])
+            })
+        }
+        alert.addAction(UIAlertAction(title: "Salvar", style: .default) { [weak self, weak alert] _ in
+            let text = (alert?.textFields?.first?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            var changed = block; var ref = reference; ref.caption = text.isEmpty ? nil : text; changed.content = .image(ref)
+            self?.configuration.onCommands([.replaceBlock(changed)])
+        })
+        present(alert, animated: true)
+    }
+
     private func crop(_ block: CanvasBlock) {
         let alert = UIAlertController(title: "Recorte (%)", message: "Esquerda, topo, largura e altura dentro da imagem original.", preferredStyle: .alert)
         let rect = block.effectivePresentation.imageCrop ?? .init(x: 0, y: 0, width: 1, height: 1)
@@ -2371,6 +2484,14 @@ private extension TextWrapMode {
 
 /// The bar above the keyboard: formatting buttons in a row that scrolls sideways (a finger drag
 /// moves it), and "Concluir" fixed on the right, always reachable.
+/// Delegate of the gestures added to text boxes (to-do boxes, highlighting with the right button):
+/// they begin only where they apply and never block the text view's own gestures.
+@MainActor final class WritingGestureDelegate: NSObject, UIGestureRecognizerDelegate {
+    var shouldBegin: ((UIGestureRecognizer) -> Bool)?
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool { shouldBegin?(gestureRecognizer) ?? true }
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
+}
+
 @MainActor final class KeyboardBar: UIInputView {
     private let scroll = UIScrollView()
     private let row = UIStackView()

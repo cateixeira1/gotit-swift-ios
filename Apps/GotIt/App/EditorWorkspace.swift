@@ -45,6 +45,14 @@ struct EditorWorkspace: View {
     @State private var reader: PDFTarget?
     private struct PDFTarget: Identifiable { var id: UUID; var documentID: UUID; var url: URL }
     @State private var photo: PhotosPickerItem?
+    @AppStorage("lastTextColor") private var lastTextColor = "#111827"
+    /// The highlighter's colour (also for dragging with the right button), neon yellow at first.
+    @AppStorage("lastHighlight") private var lastHighlight = "#FFF200"
+    /// A selection waiting for "Citação ABNT" or "Linha de assinatura".
+    @State private var citing: CitationTarget?
+    @State private var signing: CitationTarget?
+    @State private var reviewing: Proofreader?
+    struct CitationTarget: Identifiable { let id = UUID(); let selection: CapturedSelection }
     @State private var importTarget: ImportTarget?
 
     private struct ImportTarget {
@@ -87,6 +95,17 @@ struct EditorWorkspace: View {
                 .presentationDetents([.medium, .large])
         }
         .sheet(isPresented: $showAssistant) { AssistantChat(model: model) }
+        .sheet(item: $citing) { target in
+            ABNTCitationSheet(passage: target.selection.passage, known: document.canvas.abntSources ?? [], assistant: model.assistant) { source, kind, page in
+                session.perform(.citation(source, kind, page: page, at: target.selection))
+            }
+        }
+        .sheet(item: $signing) { target in
+            SignatureSheet { name, second, placeDate in
+                session.perform(.signature(name: name, second: second, placeDate: placeDate, at: target.selection))
+            }.presentationDetents([.medium, .large])
+        }
+        .sheet(item: $reviewing) { reader in ProofreadSheet(model: model, reader: reader) }
         .sheet(isPresented: $showStickers) { stickerPicker.presentationDetents([.medium, .large]) }
         .sheet(item: $pageSetup) { focus in PageSetupView(model: model, settings: document.canvas, focus: focus) }
         .onAppear { session.handwritingToText = handwritingToText; session.handwritingFont = handwritingFont }
@@ -279,11 +298,24 @@ struct EditorWorkspace: View {
         return editor
     }
 
+    /// The bar above the page, in two rows with everything in sight (Windows 0.1.4): the first
+    /// for words (style, font, size, bold…, colour and highlighter), the second for paragraphs
+    /// (alignment, lists, indents, spacing, superscript…) and for inserting and reviewing. The most
+    /// used come first; each row scrolls sideways when the screen is narrow.
     private var formattingBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 16) {
-                HStack(spacing: 16) {
-                    Menu("Fonte") {
+        let editing = session.hasTextSelection && !tool.isDrawing
+        return VStack(spacing: 0) {
+            barRow {
+                Group {
+                    Menu {
+                        ForEach(document.effectiveNamedStyles) { named in
+                            Button { session.perform(.namedStyle(named.id)) } label: { checked(named.name, format.namedStyle == named.id) }
+                        }
+                    } label: {
+                        Text(document.effectiveNamedStyles.first { $0.id == format.namedStyle }?.name ?? "Estilo")
+                            .font(.subheadline.weight(.medium)).lineLimit(1).frame(minWidth: 62)
+                    }.accessibilityLabel("Estilo").accessibilityIdentifier("styleMenu")
+                    Menu {
                         Button { session.perform(.font("Padrão")) } label: {
                             checked("Padrão (\(AppFonts.title(of: AppFonts.defaultName)))", format.usesDefaultFont)
                         }
@@ -291,63 +323,169 @@ struct EditorWorkspace: View {
                         ForEach(AppFonts.choices, id: \.title) { choice in
                             Button { session.perform(.font(choice.name ?? "Sistema")) } label: { checked(choice.title, format.uses(font: choice.name)) }
                         }
-                    }.font(.subheadline)
-                    // The size in use is ticked, and shown beside the icon (also sizes not in the list).
+                    } label: {
+                        Text(format.usesDefaultFont ? "Fonte" : (format.fontFamily.isEmpty ? "Fonte" : format.fontFamily))
+                            .font(.subheadline).lineLimit(1).frame(minWidth: 44, maxWidth: 120)
+                    }.accessibilityLabel("Fonte")
+                    // The size in use is ticked, and shown (also sizes not in the list).
                     Menu { ForEach(Self.fontSizes, id: \.self) { size in
                         Button { session.perform(.fontSize(CGFloat(size))) } label: { checked("\(size) pt", Int(format.fontSize.rounded()) == size) }
                     } } label: {
-                        HStack(spacing: 3) {
-                            Image(systemName: "textformat.size")
-                            Text("\(Int(format.fontSize.rounded()))").font(.caption.monospacedDigit().weight(.semibold))
-                        }
+                        Text("\(Int(format.fontSize.rounded()))").font(.subheadline.monospacedDigit().weight(.semibold)).frame(minWidth: 26)
                     }.accessibilityLabel("Tamanho da fonte").accessibilityValue("\(Int(format.fontSize.rounded())) pontos")
-                    separator
+                    formatButton("Aumentar fonte", "textformat.size.larger", .growFont(2), on: false)
+                    formatButton("Diminuir fonte", "textformat.size.smaller", .growFont(-2), on: false)
+                    gap
                     formatButton("Negrito", "bold", .bold, on: format.bold)
                     formatButton("Itálico", "italic", .italic, on: format.italic)
                     formatButton("Sublinhado", "underline", .underline, on: format.underline)
+                    formatButton("Tachado", "strikethrough", .strike, on: format.strike)
+                    gap
+                    colorSplit
+                    highlightSplit
+                }.disabled(!editing)
+                Spacer(minLength: 8)
+            }
+            Divider().opacity(0.5)
+            barRow {
+                Group {
+                    ForEach(Self.alignments, id: \.title) { item in
+                        formatButton(item.title, item.symbol, .alignment(item.value), on: session.textAlignment == item.value)
+                    }
+                    gap
+                    formatButton("Lista com marcadores", "list.bullet", .bulletList, on: format.bulletList)
+                    formatButton("Lista numerada", "list.number", .numberedList, on: format.numberedList)
+                    formatButton("Lista de tarefas", "checklist", .taskList, on: format.taskList).accessibilityIdentifier("taskListButton")
+                    formatButton("Diminuir recuo", "decrease.indent", .indent(-18), on: false)
+                    formatButton("Aumentar recuo", "increase.indent", .indent(18), on: false)
                     Menu {
-                        ForEach(Self.alignments, id: \.title) { item in
-                            Button { session.perform(.alignment(item.value)) } label: {
-                                Label(item.title, systemImage: session.textAlignment == item.value ? "checkmark" : item.symbol)
-                            }
-                        }
-                    } label: { Image(systemName: Self.alignmentSymbol(session.textAlignment)) }
-                        .accessibilityLabel("Alinhamento").accessibilityValue(Self.alignments.first { $0.value == session.textAlignment }?.title ?? "Esquerda")
-                    Menu {
-                        Button { session.perform(.bulletList) } label: { checked("Com marcadores", format.bulletList) }
-                        Button { session.perform(.numberedList) } label: { checked("Numerada", format.numberedList) }
-                        Button("Remover lista") { session.perform(.removeList) }
-                    } label: { pressed(Image(systemName: format.numberedList ? "list.number" : "list.bullet"), format.bulletList || format.numberedList) }
-                        .accessibilityLabel("Listas").accessibilityAddTraits(format.bulletList || format.numberedList ? .isSelected : [])
-                    Menu {
-                        Button { session.perform(.strike) } label: { checked("Tachado", format.strike) }
-                        Button("Aumentar recuo") { session.perform(.indent(18)) }
-                        Button("Diminuir recuo") { session.perform(.indent(-18)) }
                         // On ruled paper the lines set the spacing.
                         if document.canvas.ruledLines == nil {
-                            Menu("Espaço entre linhas") {
+                            Section("Entre linhas") {
                                 ForEach([0, 2, 4, 8, 12], id: \.self) { spacing in Button("\(spacing) pt") { session.perform(.lineSpacing(CGFloat(spacing))) } }
                             }
                         }
-                        Menu("Cor do texto") {
-                            Button("Preto") { session.perform(.foreground(.black)) }
-                            Button("Azul") { session.perform(.foreground(.systemBlue)) }
-                            Button("Vermelho") { session.perform(.foreground(.systemRed)) }
-                            Button("Verde") { session.perform(.foreground(.systemGreen)) }
+                        Section("Depois do parágrafo") {
+                            ForEach([0, 4, 8, 12, 18], id: \.self) { spacing in Button("\(spacing) pt") { session.perform(.paragraphSpacing(CGFloat(spacing))) } }
                         }
-                        Button("Inserir link") { session.perform(.link) }
-                        Button("Localizar e substituir") { session.perform(.find) }
-                    } label: { Image(systemName: "textformat") }.accessibilityLabel("Mais opções de texto")
-                }.disabled(!session.hasTextSelection || tool.isDrawing)
-                separator
+                    } label: { barIcon("arrow.up.and.down.text.horizontal") }.accessibilityLabel("Espaçamento")
+                    formatButton("Sobrescrito", "textformat.superscript", .superscript, on: format.superscript)
+                    formatButton("Subscrito", "textformat.subscript", .subscript, on: format.subscript)
+                    formatButton("Limpar formatação", "eraser", .clearFormatting, on: false)
+                    gap
+                    formatButton("Inserir link", "link", .link, on: false)
+                    formatButton("Ligar a outra nota", "link.badge.plus", .linkNote, on: false)
+                    formatButton("Localizar e substituir", "magnifyingglass", .find, on: false)
+                    Button { beginCitation() } label: { barIcon("quote.opening") }
+                        .accessibilityLabel("Citação ABNT").accessibilityIdentifier("abntButton")
+                    Button { beginSignature() } label: { barIcon("signature") }
+                        .accessibilityLabel("Linha de assinatura").accessibilityIdentifier("signatureButton")
+                    formatButton("Manter com o parágrafo seguinte", "rectangle.compress.vertical", .keepWithNext, on: format.keepWithNext)
+                }.disabled(!editing)
+                Button { session.perform(.insertTable) } label: { barIcon("tablecells") }.accessibilityLabel("Inserir tabela").disabled(tool.isDrawing)
+                if model.assistant.isAvailable && document.kind == .note {
+                    Button { beginReview() } label: { barIcon("text.badge.checkmark") }
+                        .accessibilityLabel("Revisar o texto").accessibilityIdentifier("reviewButton")
+                }
+                gap
                 Menu {
                     Button("Ajustar à largura") { session.perform(.fitPage) }
                     Button("Ampliar") { session.perform(.zoom(1.25)) }
                     Button("Reduzir") { session.perform(.zoom(0.8)) }
-                } label: { Image(systemName: "magnifyingglass") }.accessibilityLabel("Zoom")
-                Button { session.perform(.finish) } label: { Image(systemName: "keyboard.chevron.compact.down") }.accessibilityLabel("Fechar teclado")
-            }.font(.system(size: 16)).padding(.horizontal, 18).frame(height: 44)
-        }.background(.bar)
+                } label: { barIcon("plus.magnifyingglass") }.accessibilityLabel("Zoom")
+                Button { session.perform(.finish) } label: { barIcon("keyboard.chevron.compact.down") }.accessibilityLabel("Fechar teclado")
+                Spacer(minLength: 8)
+            }
+        }
+        .background(.bar)
+        .onAppear { session.lastHighlight = Self.highlightColor(lastHighlight) }
+        .onChange(of: lastHighlight) { _, hex in session.lastHighlight = Self.highlightColor(hex) }
+    }
+
+    /// One row of the bar: thin icons without frames, groups apart; scrolls sideways if it must.
+    private func barRow<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 2) { content() }.padding(.horizontal, 12)
+        }
+        .frame(height: 40)
+        .font(.system(size: 16, weight: .regular))
+    }
+    private var gap: some View { Color.clear.frame(width: 10, height: 1) }
+    private func barIcon(_ symbol: String) -> some View {
+        Image(systemName: symbol).symbolRenderingMode(.monochrome).frame(minWidth: 32, minHeight: 32)
+    }
+
+    static let textColors: [(name: String, hex: String)] = [("Preto", "#111827"), ("Azul", "#2563EB"), ("Vermelho", "#DC2626"),
+                                                           ("Verde", "#16A34A"), ("Laranja", "#EA580C"), ("Roxo", "#7C3AED"), ("Cinza", "#6B7280")]
+    static let highlightColors: [(name: String, hex: String)] = [("Amarelo neon", "#FFF200"), ("Verde", "#7CFF6B"), ("Rosa", "#FF7AC8"),
+                                                                ("Azul", "#7FD7FF"), ("Laranja", "#FFB347")]
+    static func highlightColor(_ hex: String) -> UIColor { UIColor(Color(hex: hex)).withAlphaComponent(0.55) }
+
+    /// Text colour as a split button: the button applies the last colour, the arrow picks another.
+    private var colorSplit: some View {
+        HStack(spacing: 0) {
+            Button { session.perform(.foreground(UIColor(Color(hex: lastTextColor)))) } label: {
+                VStack(spacing: 1) {
+                    Image(systemName: "paintbucket").font(.system(size: 15))
+                    Capsule().fill(Color(hex: lastTextColor)).frame(width: 18, height: 3)
+                }.frame(minWidth: 30, minHeight: 32)
+            }.accessibilityLabel("Cor do texto")
+            Menu {
+                ForEach(Self.textColors, id: \.hex) { item in
+                    Button {
+                        lastTextColor = item.hex; session.perform(.foreground(UIColor(Color(hex: item.hex))))
+                    } label: { Label(item.name, systemImage: lastTextColor == item.hex ? "checkmark.circle.fill" : "circle.fill") }
+                }
+            } label: { Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold)).frame(width: 14, height: 32) }
+                .accessibilityLabel("Escolher a cor do texto")
+        }
+    }
+
+    /// Highlighter as a split button; the colour is also the one of dragging with the right button.
+    private var highlightSplit: some View {
+        HStack(spacing: 0) {
+            Button { session.perform(.highlight(Self.highlightColor(lastHighlight))) } label: {
+                VStack(spacing: 1) {
+                    Image(systemName: "highlighter").font(.system(size: 15))
+                    Capsule().fill(Color(hex: lastHighlight)).frame(width: 18, height: 3)
+                }.frame(minWidth: 30, minHeight: 32)
+            }.accessibilityLabel("Marca-texto").accessibilityIdentifier("highlightButton")
+            Menu {
+                ForEach(Self.highlightColors, id: \.hex) { item in
+                    Button {
+                        lastHighlight = item.hex; session.perform(.highlight(Self.highlightColor(item.hex)))
+                    } label: { Label(item.name, systemImage: lastHighlight == item.hex ? "checkmark.circle.fill" : "circle.fill") }
+                }
+                Divider()
+                Button("Sem marca-texto", systemImage: "xmark") { session.perform(.highlight(nil)) }
+            } label: { Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold)).frame(width: 14, height: 32) }
+                .accessibilityLabel("Escolher a cor do marca-texto")
+        }
+    }
+
+    private func beginCitation() {
+        guard let target = session.captureSelection(), !target.passage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            model.error = "Selecione o trecho que quer citar."
+            return
+        }
+        citing = CitationTarget(selection: target)
+    }
+    private func beginSignature() {
+        guard let target = session.captureSelection() else { return }
+        signing = CitationTarget(selection: target)
+    }
+    private func beginReview() {
+        session.perform(.finish)
+        guard let story = model.mainStory(of: document), let text = model.storyText(story),
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            model.error = "Esta nota ainda não tem texto para revisar."
+            return
+        }
+        guard model.assistant.install == .installed else {
+            model.error = "Baixe o modelo do assistente em Ajustes › Assistente para revisar o texto."
+            return
+        }
+        reviewing = Proofreader(story: story, text: text)
     }
     private var separator: some View { Divider().frame(height: 20) }
     static let alignments: [(title: String, value: NSTextAlignment, symbol: String)] = [

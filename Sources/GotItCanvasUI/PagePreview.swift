@@ -14,10 +14,35 @@ public enum PagePreview {
         let size = document.canvas.size
         let scale = width / max(1, size.width)
         let output = CGSize(width: width, height: max(1, size.height * scale))
-        let frames = (try? CanvasLayoutEngine.frames(in: document)) ?? [:]
         return UIGraphicsImageRenderer(size: output).image { context in
             UIColor.white.setFill(); context.fill(CGRect(origin: .zero, size: output))
             context.cgContext.scaleBy(x: scale, y: scale)
+            draw(document: document, in: context.cgContext, scale: scale, asset: asset, drawingData: drawingData, pageIndex: pageIndex, pageCount: pageCount)
+        }
+    }
+
+    /// The note's pages as a PDF at their real size (A4: 595 × 842 points): text stays text where
+    /// UIKit draws it as such, drawings and pictures as they are on the page.
+    public static func pdf(pages: [CanvasDocument], asset: (String) -> UIImage?, drawingData: (String) -> Data?,
+                           pageIndex: (UUID) -> Int? = { _ in nil }, pageCount: Int? = nil) -> Data {
+        let first = pages.first?.canvas.size ?? .a4
+        let renderer = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: first.width, height: first.height))
+        return renderer.pdfData { context in
+            for page in pages {
+                let size = page.canvas.size
+                context.beginPage(withBounds: CGRect(x: 0, y: 0, width: size.width, height: size.height), pageInfo: [:])
+                draw(document: page, in: context.cgContext, scale: 1, asset: asset, drawingData: drawingData, pageIndex: pageIndex, pageCount: pageCount)
+            }
+        }
+    }
+
+    /// Draws one page (a page projection) in page points.
+    static func draw(document: CanvasDocument, in cgContext: CGContext, scale: CGFloat, asset: (String) -> UIImage?, drawingData: (String) -> Data?,
+                     pageIndex: (UUID) -> Int?, pageCount: Int?) {
+        let size = document.canvas.size
+        let frames = (try? CanvasLayoutEngine.frames(in: document)) ?? [:]
+        let context = (cgContext: cgContext, unused: 0)
+        do {
             if document.kind == .note {
                 let index = document.pages.first.flatMap { page in pageIndex(page.id) } ?? 0
                 PageBandsView.draw(document.canvas, pageIndex: index, pageCount: max(1, pageCount ?? 1), image: asset,
@@ -65,6 +90,10 @@ public enum PagePreview {
                     context.cgContext.beginTransparencyLayer(auxiliaryInfo: nil)
                     view.draw(view.bounds)
                     context.cgContext.endTransparencyLayer()
+                    if let caption = CanvasObjectView.caption(of: block), case .image = block.content {
+                        context.cgContext.setShadow(offset: .zero, blur: 0, color: nil)
+                        CanvasObjectView.drawCaption(caption, below: view.bounds)
+                    }
                 }
                 context.cgContext.restoreGState()
             }

@@ -85,6 +85,8 @@ public final class PagedCanvasViewController: UIViewController, UIScrollViewDele
         view.addSubview(scroll)
         scroll.addSubview(content)
         view.addSubview(ruler)
+        // Indents and tab stops set on the ruler go to the paragraph being edited.
+        ruler.onChange = { [weak self] state in self?.route(.paragraphFormat(state)) }
         for handle in [startHandle, endHandle] {
             handle.isHidden = true
             handle.addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(dragHandle(_:))))
@@ -350,6 +352,8 @@ public final class PagedCanvasViewController: UIViewController, UIScrollViewDele
             return child.claimFocus(focus)
         }
         session.revealCaret = { [weak self] in self?.revealCaretSoon() }
+        session.rulerChanged = { [weak self] in self?.updateRuler() }
+        session.selectedText = { [weak self] in self?.pageEditors.values.first(where: \.hasActiveText)?.selectedPassage() }
         session.objectDragBegan = { [weak self] child in self?.content.bringSubviewToFront(child.view) }
         session.pageForDrop = { [weak self] child, rect in self?.pageForDrop(child, rect) }
         if configuration.onStoryEdit != nil {
@@ -385,6 +389,13 @@ public final class PagedCanvasViewController: UIViewController, UIScrollViewDele
             if let id = currentPageID { scrollToPageIfHidden(id); pageEditors[id]?.performAction(action) }
         case .finish:
             for child in pageEditors.values { child.performAction(.finish) }
+        case .citation(let source, let kind, let page, let target):
+            guard let canvas = configuration.pages.first?.document.canvas else { return }
+            performStoryEdit(StorySelection(story: target.story, range: target.range),
+                             CitationEditing.storyEdit(source: source, kind: kind, page: page, at: target, canvas: canvas))
+        case .signature(let name, let second, let placeDate, let target):
+            performStoryEdit(StorySelection(story: target.story, range: NSRange(location: NSMaxRange(target.range), length: 0)),
+                             CitationEditing.signatureEdit(name: name, second: second, placeDate: placeDate))
         default:
             let target = pageEditors.values.first(where: \.hasActiveText) ?? currentPageID.flatMap { pageEditors[$0] }
             target?.performAction(action)
@@ -596,6 +607,7 @@ public final class PagedCanvasViewController: UIViewController, UIScrollViewDele
         case .inches: ruler.pointsPerUnit = 72; ruler.unitName = "in"
         case .pixels: ruler.pointsPerUnit = 72 / first.pixelsPerInch; ruler.unitName = "px"
         }
+        ruler.state = configuration.session?.ruler
         ruler.setNeedsDisplay()
     }
 }

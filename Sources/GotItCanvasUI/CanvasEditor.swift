@@ -1096,11 +1096,11 @@ public final class CanvasViewController: UIViewController, UIScrollViewDelegate,
         gestures.shouldBegin = { [weak self, weak text] gesture in
             guard let self, let text else { return false }
             if gesture === boxTap { return self.taskParagraph(in: text, at: gesture.location(in: text)) != nil }
-            return true
+            // Only a drag with the right button (a left drag still selects text).
+            return gesture.buttonMask.contains(.secondary)
         }
         text.addGestureRecognizer(boxTap)
         let rightDrag = UIPanGestureRecognizer(target: self, action: #selector(highlightWithSecondaryButton(_:)))
-        rightDrag.buttonMask = .secondary
         rightDrag.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)]
         rightDrag.delegate = gestures
         text.addGestureRecognizer(rightDrag)

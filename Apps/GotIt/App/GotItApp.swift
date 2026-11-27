@@ -84,6 +84,9 @@ final class AppModel {
             semantic.attach(repository)
             try await collectUnusedAssets()
             try await refresh()
+            #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("--demo-writing"), activeSummaries.isEmpty { await seedWritingDemo() }
+            #endif
             await openOnLaunch()
         } catch { self.error = String(describing: error) }
     }
@@ -1699,3 +1702,82 @@ struct PageOptions: View {
         } catch { self.error = String(describing: error) }
     }
 }
+
+#if DEBUG
+extension AppModel {
+    /// A note showing what came from the Windows version (UI tests' screenshots): titles, a
+    /// highlighted date, a to-do list, a numbered list, a tab stop, an ABNT citation with its
+    /// REFERÊNCIAS, a captioned picture and dashed shapes joined by a dotted connector.
+    func seedWritingDemo() async {
+        guard let store else { return }
+        do {
+            var note = CanvasDocument(title: "Notificação extrajudicial", defaultStyle: .init(fontSize: 18))
+            note.canvas.margins = .word
+            let livro = ABNT.Source(kind: .livro, authors: ["Carlos Roberto Gonçalves"], values: ["titulo": "Direito civil brasileiro",
+                "subtitulo": "responsabilidade civil", "edicao": "15", "local": "São Paulo", "editora": "Saraiva Jur", "ano": "2020"])
+            note.canvas.abntSources = [livro]
+            note = try await store.create(note)
+            let area = note.canvas.textArea
+            func style(_ id: String) -> BlockStyle { var s = note.namedStyle(id)?.style ?? .init(); s.namedStyle = id; return s }
+            let body = style("body")
+            var runs: [TextRun] = [
+                TextRun("Notificação extrajudicial\n", style: style("title")),
+                TextRun("Contexto\n", style: style("heading1")),
+                TextRun("O contrato de locação do imóvel da Rua Augusta vence em ", style: body),
+            ]
+            var marked = body; marked.background = "#FFF2008C"
+            runs.append(TextRun("15 de março de 2027", style: marked))
+            runs.append(TextRun(". Como ensina a doutrina, “o dano moral dispensa prova do prejuízo” (Gonçalves, 2020, p. 12).\n", style: body))
+            runs.append(TextRun("Pendências\n", style: style("heading2")))
+            for (text, done) in [("Enviar a notificação ao locatário", true), ("Pedir a vistoria do imóvel", false), ("Separar os comprovantes de pagamento", false)] {
+                var item = body; item.paragraph = ParagraphFormat(paragraphSpacing: 4, list: .task, checked: done ? true : nil)
+                runs.append(TextRun(text + "\n", style: item))
+            }
+            for text in ["Prazo de resposta: 10 dias", "Reajuste anual pelo IPCA"] {
+                var item = body; item.paragraph = ParagraphFormat(paragraphSpacing: 4, list: .numbered)
+                runs.append(TextRun(text + "\n", style: item))
+            }
+            var tabbed = body
+            tabbed.paragraph = ParagraphFormat(paragraphSpacing: 4, firstLineIndent: 1.25 / 2.54 * 72, tabStops: [8 / 2.54 * 72])
+            runs.append(TextRun("Aluguel atual:\tR$ 3.200,00\n\n", style: tabbed))
+            var heading = body; heading.bold = true; heading.alignment = .center; heading.namedStyle = nil
+            heading.paragraph = ParagraphFormat(keepWithNext: true)
+            runs.append(TextRun("REFERÊNCIAS\n\n", style: heading))
+            var plain = body; plain.namedStyle = nil; plain.alignment = .leading; plain.paragraph = ParagraphFormat()
+            for run in ABNT.referenceRuns(livro) {
+                var piece = plain; if run.bold { piece.bold = true }; if run.italic { piece.italic = true }
+                runs.append(TextRun(run.text, style: piece))
+            }
+            var story = CanvasBlock(order: 0, layout: .init(mode: .absolute, frame: .init(x: area.x, y: area.y, width: area.width, height: 44)),
+                                    content: .text(RichText(runs: runs)))
+            story.textFlowID = story.id
+            // A picture (drawn here) with its caption, and two dashed shapes joined by a dotted connector.
+            let picture = UIGraphicsImageRenderer(size: CGSize(width: 380, height: 260)).image { context in
+                UIColor(red: 0.93, green: 0.95, blue: 0.98, alpha: 1).setFill(); context.fill(CGRect(x: 0, y: 0, width: 380, height: 260))
+                let rooms: [(CGRect, UIColor)] = [(CGRect(x: 20, y: 20, width: 200, height: 130), UIColor(red: 0.62, green: 0.78, blue: 0.95, alpha: 1)),
+                                                  (CGRect(x: 230, y: 20, width: 130, height: 130), UIColor(red: 0.98, green: 0.83, blue: 0.55, alpha: 1)),
+                                                  (CGRect(x: 20, y: 160, width: 340, height: 80), UIColor(red: 0.67, green: 0.88, blue: 0.7, alpha: 1))]
+                for (rect, color) in rooms { color.setFill(); UIBezierPath(roundedRect: rect, cornerRadius: 8).fill() }
+                UIColor.darkGray.setStroke()
+                for (rect, _) in rooms { let path = UIBezierPath(roundedRect: rect, cornerRadius: 8); path.lineWidth = 3; path.stroke() }
+            }
+            guard let png = picture.pngData() else { return }
+            let asset = try storeAsset(png, mediaType: "image/png")
+            let lower = area.y + area.height - 200
+            let image = CanvasBlock(order: 1, layout: .init(mode: .absolute, frame: .init(x: area.x, y: lower, width: 190, height: 130)),
+                                    content: .image(AssetReference(hash: asset.hash, caption: "Figura 1 — Planta do apartamento")))
+            let owner = CanvasBlock(order: 2, layout: .init(mode: .absolute, frame: .init(x: area.x + area.width - 150, y: lower, width: 150, height: 56)),
+                                    content: .shape(Shape(kind: .rectangle, stroke: "#2563EB", fill: "#EFF6FF", lineWidth: 2, dash: .dashed)))
+            let tenant = CanvasBlock(order: 3, layout: .init(mode: .absolute, frame: .init(x: area.x + area.width - 150, y: lower + 100, width: 150, height: 56)),
+                                     content: .shape(Shape(kind: .ellipse, stroke: "#16A34A", fill: "#F0FDF4", lineWidth: 2, dash: .dotted)))
+            let link = BlockRelation(sourceID: owner.id, targetID: tenant.id, kind: .connector, style: ConnectorStyle(color: "#111827", width: 2, dash: .dotted))
+            var working = note
+            let base: [DocumentCommand] = [.registerAsset(asset), .insertBlock(image), .insertBlock(owner), .insertBlock(tenant), .setRelation(link), .insertBlock(story)]
+            working = try CommandEngine.applying(base, to: working)
+            let laid = try TextPagination.reflow(story, in: working, selection: NSRange(location: 0, length: 0), incremental: false)
+            _ = try await store.execute(base + laid.commands, documentID: note.id, expectedRevision: note.revision)
+            try await refresh()
+        } catch { self.error = "Demonstração: \(error)" }
+    }
+}
+#endif

@@ -143,4 +143,94 @@ final class EditorUITests: XCTestCase {
         XCTAssertTrue(restored.waitForExistence(timeout: 10))
         XCTAssertEqual(restored.value as? String, "1 traços")
     }
+
+    /// What came from the Windows version, on a demo note, photographed on iPhone and iPad: the
+    /// bar in two rows, the ruler's markers, to-do and numbered lists, a citation with its
+    /// REFERÊNCIAS, a captioned picture with Canva-like handles, dashed shapes, the export menu,
+    /// the citation and signature sheets. The checks are soft: the pictures are the point.
+    func testWindowsFeaturesTour() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["--ui-testing", "--reset-test-data", "--demo-writing"]
+        app.launch()
+        let canvas = app.descendants(matching: .any)["drawingCanvas-1"].firstMatch
+        XCTAssertTrue(canvas.waitForExistence(timeout: 30))
+        failIfAlert(app, "abertura")
+        func shot(_ name: String) {
+            let attachment = XCTAttachment(screenshot: app.screenshot())
+            attachment.name = name; attachment.lifetime = .keepAlways; add(attachment)
+        }
+        // Opening puts the caret at the end of the text: the bar is on and the ruler shows the
+        // paragraph's markers (tab stop, indents).
+        let focused = app.textViews.matching(NSPredicate(format: "hasKeyboardFocus == true")).firstMatch
+        _ = focused.waitForExistence(timeout: 15)
+        sleep(2)
+        shot("1-Barra-em-duas-linhas-e-regua")
+        // Up on the text: the caret on the tab-stop line shows its markers on the ruler.
+        let story = app.textViews.containing(NSPredicate(format: "value CONTAINS 'Aluguel'")).firstMatch
+        if story.waitForExistence(timeout: 5) {
+            story.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.55)).tap()
+            sleep(1)
+            shot("2-Regua-com-tabulacao-e-recuos")
+        }
+        // A picture: eight handles (corners and side pills) and its caption.
+        let hide = app.buttons["Fechar teclado"]
+        if hide.exists { hide.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
+        sleep(1)
+        let size = CGSize(width: 595.28, height: 841.89), area = CGRect(x: 85.04, y: 70.87, width: 425.2, height: 700.15)
+        let picture = CGPoint(x: area.minX + 95, y: area.maxY - 200 + 65)
+        canvas.coordinate(withNormalizedOffset: CGVector(dx: picture.x / size.width, dy: picture.y / size.height)).tap()
+        sleep(1)
+        shot("3-Imagem-com-alcas-e-legenda")
+        // The note's menu: export as PDF, to Prumo PDF, print.
+        let options = app.buttons["documentOptions"]
+        if options.waitForExistence(timeout: 10) {
+            options.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            _ = app.buttons["exportPrumo"].waitForExistence(timeout: 5)
+            shot("4-Menu-exportar-PDF-e-Prumo")
+            let export = app.buttons["exportPDF"]
+            if export.exists {
+                export.tap()
+                sleep(3)
+                shot("5-PDF-exportado")
+            }
+        }
+        // Citation and signature sheets, on the text again (after reopening).
+        app.terminate()
+        app.launchArguments = ["--ui-testing", "--demo-writing"]
+        app.launch()
+        XCTAssertTrue(canvas.waitForExistence(timeout: 30))
+        let text = app.textViews.containing(NSPredicate(format: "value CONTAINS 'doutrina'")).firstMatch
+        if text.waitForExistence(timeout: 10) {
+            text.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.17)).doubleTap()
+            sleep(1)
+            let cite = app.buttons["abntButton"]
+            if cite.exists {
+                cite.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+                sleep(2)
+                shot("6-Citacao-ABNT")
+                let cancel = app.buttons["Cancelar"]
+                if cancel.exists { cancel.tap() } else { app.navigationBars.buttons.firstMatch.tap() }
+                sleep(1)
+            }
+        }
+        if text.exists {
+            text.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.97)).tap()
+            sleep(1)
+            let sign = app.buttons["signatureButton"]
+            if sign.exists {
+                sign.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+                let name = app.textFields["signatureName"]
+                if name.waitForExistence(timeout: 5) {
+                    name.tap(); name.typeText("Caio Fernandes Teixeira")
+                    shot("7-Linha-de-assinatura")
+                    let insert = app.buttons["signatureInsert"]
+                    if insert.exists { insert.tap() }
+                    sleep(2)
+                    if hide.exists { hide.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
+                    sleep(1)
+                    shot("8-Assinatura-inserida")
+                }
+            }
+        }
+    }
 }

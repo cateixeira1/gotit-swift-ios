@@ -579,7 +579,7 @@ public final class CanvasViewController: UIViewController, UIScrollViewDelegate,
                 } else {
                     let old = block.layout.frame
                     object.bounds.size = CGSize(width: rect.width, height: rect.height)
-                    object.center = CGPoint(x: object.center.x + (rect.midX - (old.x + old.width / 2)), y: object.center.y + (rect.midY - (old.y + old.height / 2)))
+                    object.center = CGPoint(x: object.center.x + (rect.x + rect.width / 2 - (old.x + old.width / 2)), y: object.center.y + (rect.y + rect.height / 2 - (old.y + old.height / 2)))
                     handles.bounds.size = object.bounds.size; handles.center = object.center; handles.setNeedsLayout()
                     object.setNeedsDisplay()
                     self.showBandGuides(for: CGRect(x: rect.x, y: rect.y, width: rect.width, height: rect.height))
@@ -1100,7 +1100,7 @@ public final class CanvasViewController: UIViewController, UIScrollViewDelegate,
         }
         text.addGestureRecognizer(boxTap)
         let rightDrag = UIPanGestureRecognizer(target: self, action: #selector(highlightWithSecondaryButton(_:)))
-        rightDrag.buttonMaskRequired = .secondary
+        rightDrag.buttonMask = .secondary
         rightDrag.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)]
         rightDrag.delegate = gestures
         text.addGestureRecognizer(rightDrag)

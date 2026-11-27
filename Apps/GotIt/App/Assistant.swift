@@ -82,16 +82,16 @@ actor LiteRTGenerator: TextGenerator {
     private var speculative = true
 
     private func conversation(_ engine: Engine, system: String, temperature: Double) async throws -> Conversation {
-        func config(_ mtp: Bool) throws -> ConversationConfig {
-            try ConversationConfig(systemMessage: Message(system, role: .system),
-                                   samplerConfig: SamplerConfig(topK: 64, topP: 0.95, temperature: Float(temperature)),
-                                   thinkingConfig: ThinkingConfig(enableThinking: false),
-                                   speculativeDecodingConfig: mtp ? SpeculativeDecodingConfig(mode: .on) : nil)
-        }
+        let sampler = try SamplerConfig(topK: 64, topP: 0.95, temperature: Float(temperature))
         if speculative {
-            do { return try await engine.createConversation(with: config(true)) } catch { speculative = false }
+            let config = ConversationConfig(systemMessage: Message(system, role: .system), samplerConfig: sampler,
+                                            thinkingConfig: ThinkingConfig(enableThinking: false),
+                                            speculativeDecodingConfig: SpeculativeDecodingConfig(mode: .on))
+            do { return try await engine.createConversation(with: config) } catch { speculative = false }
         }
-        return try await engine.createConversation(with: config(false))
+        let config = ConversationConfig(systemMessage: Message(system, role: .system), samplerConfig: sampler,
+                                        thinkingConfig: ThinkingConfig(enableThinking: false))
+        return try await engine.createConversation(with: config)
     }
 
     private func run(system: String, prompt: String, maxTokens: Int, temperature: Double, into continuation: AsyncThrowingStream<String, Error>.Continuation) async {

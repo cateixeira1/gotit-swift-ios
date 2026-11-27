@@ -174,6 +174,7 @@ public final class CanvasViewController: UIViewController, UIScrollViewDelegate,
     private var inkToolSignature = ""
     var pendingFocusID: UUID?
     private var rendering = false
+    private var formatSyncQueued = false
     private var textPool: [UITextView] = []
     private var objectPool: [CanvasObjectView] = []
     var selectedObjectID: UUID?
@@ -740,6 +741,10 @@ public final class CanvasViewController: UIViewController, UIScrollViewDelegate,
     /// Tells the toolbar the alignment where the caret is.
     private func syncAlignment(_ text: UITextView) {
         guard let session = configuration.session else { return }
+        // Text set again while the page is drawn (inside SwiftUI's update) moves the selection;
+        // telling the toolbar right then re-rendered the page, which set the text again: a loop
+        // that froze the app. The toolbar is told once the drawing is done.
+        if rendering { syncAfterRender(text); return }
         let storage = text.textStorage
         let paragraph = (storage.string as NSString).paragraphRange(for: NSRange(location: min(text.selectedRange.location, storage.length), length: 0))
         let style = paragraph.location < storage.length && paragraph.length > 0
@@ -754,6 +759,7 @@ public final class CanvasViewController: UIViewController, UIScrollViewDelegate,
     /// Tells the toolbars the font, size and styles where the caret is (what typing will use) or
     /// at the selection's start.
     func syncFormat(_ text: UITextView) {
+        if rendering { syncAfterRender(text); return }
         let storage = text.textStorage
         var attributes = text.selectedRange.length > 0 && text.selectedRange.location < storage.length
             ? storage.attributes(at: text.selectedRange.location, effectiveRange: nil) : text.typingAttributes
@@ -767,6 +773,16 @@ public final class CanvasViewController: UIViewController, UIScrollViewDelegate,
         if configuration.session?.textFormat != state { configuration.session?.textFormat = state }
         if text === activeText, text !== cellEditor { configuration.session?.ruler = rulerState(for: text) }
         (text.inputAccessoryView as? KeyboardBar)?.show(state)
+    }
+
+    private func syncAfterRender(_ text: UITextView) {
+        guard !formatSyncQueued else { return }
+        formatSyncQueued = true
+        DispatchQueue.main.async { [weak self, weak text] in
+            guard let self else { return }
+            self.formatSyncQueued = false
+            if let text, text === self.activeText, !self.rendering { self.syncAlignment(text) }
+        }
     }
 
     func toggle(_ text: UITextView, key: NSAttributedString.Key) {

@@ -272,7 +272,7 @@ public enum StoryEdit {
             var emptied = fragment; emptied.content = .text(RichText(""))
             commands.append(.replaceBlock(emptied))
         }
-        working = try CommandEngine.applying(commands, to: working)
+        if !commands.isEmpty { working = try CommandEngine.applying(commands, to: working) }
         first.content = .text(TextBridge.richText(text))
         let result = try TextPagination.reflow(first, in: working, selection: caret, incremental: false)
         return .init(commands: commands + result.commands, focus: result.focus)

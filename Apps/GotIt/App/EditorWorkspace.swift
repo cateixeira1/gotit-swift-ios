@@ -426,7 +426,7 @@ struct EditorWorkspace: View {
         HStack(spacing: 0) {
             Button { session.perform(.foreground(UIColor(Color(hex: lastTextColor)))) } label: {
                 VStack(spacing: 1) {
-                    Image(systemName: "paintbucket").font(.system(size: 15))
+                    Text("A").font(.system(size: 16, weight: .semibold))
                     Capsule().fill(Color(hex: lastTextColor)).frame(width: 18, height: 3)
                 }.frame(minWidth: 30, minHeight: 32)
             }.accessibilityLabel("Cor do texto")

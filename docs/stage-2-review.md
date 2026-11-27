@@ -609,3 +609,66 @@ em macOS; a proteção de arquivos, do aparelho.
 
 Verificação: 173 testes do núcleo em Swift 6.0.3/Linux (3 novos), mais 1 teste novo do app no CI. Arrastar e
 soltar, o campo do nome e a posição dos botões dependem do teste no aparelho.
+
+## Melhorias trazidas da versão Windows (27/11/2026)
+
+O que o Got It! para Windows ganhou de 23 a 26/11 (0.1.1–0.1.4) e é compatível com o iPhone e o iPad.
+A lógica pura foi portada para o `GotItDomain` com os mesmos resultados do código Python (os testes
+`WindowsPortTests` comparam com saídas tiradas de `proofread.py`, `abnt.py` e `assistant.py`).
+
+**Texto**
+- Barra de cima em duas linhas, tudo à vista (`EditorWorkspace.formattingBar`): 1ª linha = palavras
+  (estilo, fonte, tamanho, A+/A−, B I U S, cor do texto e marca-texto como botões divididos — o botão
+  aplica a última cor, a seta escolhe); 2ª = parágrafo (4 alinhamentos, marcadores, numerada, tarefas,
+  recuos, espaçamento entre linhas e depois do parágrafo, sobrescrito, subscrito, limpar formatação) e
+  inserir/revisar (link, ligar nota, localizar, citação ABNT, assinatura, manter com o seguinte, tabela,
+  revisar o texto), zoom e fechar teclado. Cada linha rola de lado em tela estreita.
+- Régua com os marcadores do Word (`PageRuler`): recuo da 1ª linha, deslocado, esquerdo (caixinha, move
+  os dois), direito e paradas de tabulação (toque põe; arrastar para fora ou dois toques tira), passo de
+  0,25 cm (Option livre com teclado), aplicada ao soltar (um passo de desfazer) a todos os parágrafos da
+  seleção. `ParagraphFormat` ganhou `tailIndent`, `tabStops` (padrão 1,25 cm), `keepWithNext`, `checked`
+  e `listStart`, todos opcionais (notas antigas abrem iguais).
+- Lista de tarefas (`TextListKind.task`): marcador ☐/☑ do próprio NSTextList; toque na caixinha marca
+  (um passo de desfazer); Enter cria item desmarcado; `[] ` e `[x] ` criam.
+- Listas automáticas (`AutoList`): `- `, `* `, `• ` (marcadores), `1. `/`1) ` (numerada a partir do
+  número), `a) ` (letras), `[] ` (tarefas). Enter num item vazio encerra a lista; Backspace no começo do
+  item tira só ele da lista.
+- Títulos ficam com o parágrafo seguinte (`TextPagination.keepWithNextCut`): estilos Título, Subtítulo,
+  Título 1/2 e parágrafos com "manter com o seguinte" nunca terminam uma página (a não ser que sejam tudo o
+  que ela tem). Enter no fim de um título volta ao Corpo; o estilo não zera mais o recuo.
+- Clicar e digitar (`clickAndType`): toque com Selecionar abaixo do texto da nota põe o cursor ali; as
+  linhas em branco e o recuo só são escritos na 1ª tecla (tocar e sair não muda nada).
+- Linha de assinatura (nome, segunda linha, local e data por extenso), centralizada e mantida junta.
+- Marca-texto com o botão direito (mouse ou trackpad no iPad): arrastar destaca com a última cor.
+
+**Citação ABNT** (`ABNT`, `CitationEditing`, `ABNTCitationSheet`): direta ou indireta; livro, capítulo,
+artigo, página da internet, lei, jurisprudência; prévia ao vivo; NBR 10520:2023 e NBR 6023:2018; seção
+REFERÊNCIAS no fim do texto, em ordem alfabética, sem repetir; fontes em `canvas.abntSources` (mesmo
+formato do `abntRefs` do Windows). A citação, as referências e a fonte entram num passo só de desfazer
+(`StoryEdit.custom`). O assistente só preenche os campos a partir de texto colado.
+
+**Assistente**
+- Revisar o texto (`Proofreading`, `ProofreadSheet`): frases numeradas em partes de ~1 200 caracteres;
+  o Gemma devolve só as frases com erro, corrigidas; comparação palavra a palavra (`SequenceMatcher`,
+  porte do difflib) aponta trecho → correção com rótulo (Acentuação, Crase, Concordância…), descarta
+  reescritas. Os erros aparecem enquanto ele lê; "Corrigir" um por um ou "Corrigir tudo" (um passo).
+- Decodificação especulativa (MTP) em toda conversa, com volta automática sem ela se o motor recusar.
+- Perguntas para revisar: 3 a 8 conforme o tamanho, cobrindo a nota em ordem, com as respostas no fim.
+- Perguntas às notas sem a busca por significado: procura por qualquer palavra da pergunta (sem as
+  comuns) e, sem nada, usa a nota aberta. As fontes só aparecem quando a resposta as cita.
+
+**Objetos**: 8 alças como no Canva (cantos proporcionais, Shift livre; pílulas nos lados esticam, imagem
+inclusive); legenda das imagens (menu › Legenda…) visível embaixo e no PDF; "Tipo de linha" (contínua,
+tracejada, pontilhada) em formas, linhas e conexões.
+
+**Nota**: Exportar como PDF, Exportar para o Prumo PDF (o Prumo não tem esquema de URL próprio: o PDF vai
+pela lista "Abrir em…" do sistema, onde o Prumo aparece por abrir PDFs; sem app nenhum, abre a App Store)
+e Imprimir. Menu: as 9 notas e 9 Teias mais recentes de todas as pastas, com o nome da pasta embaixo.
+
+**Não trazido** (só faz sentido no Windows ou o iPhone já faz de outro jeito): leitor próprio de contas à
+mão (o iPhone usa o Vision), quadriculado com um símbolo por quadrado, janela estreita e painéis que se
+recolhem, núcleos físicos do processador, balão do assistente arrastável.
+
+**A conferir no aparelho**: caixinhas das tarefas (desenho do marcador ☐/☑ pelo TextKit), régua com o
+dedo e com o trackpad, clicar e digitar, arrastar com o botão direito no iPad, "Abrir em…" com o Prumo
+instalado, velocidade da revisão no iPhone 16+ com MTP.

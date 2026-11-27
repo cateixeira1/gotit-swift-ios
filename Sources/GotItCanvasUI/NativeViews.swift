@@ -68,6 +68,9 @@ enum TextBridge {
 
     static func attributed(_ rich: RichText, base: BlockStyle) -> NSAttributedString {
         let output = NSMutableAttributedString(string: "")
+        // Items one after another share one list, so numbers go on (1, 2, 3…) instead of each
+        // paragraph starting its own list at 1.
+        var previousList: (format: ParagraphFormat, list: NSTextList)?
         for run in rich.runs {
             let style = base.merging(run.style)
             var font = TextBridge.font(named: style.fontName, size: style.fontSize ?? 18)
@@ -79,7 +82,15 @@ enum TextBridge {
             if let format = style.paragraph {
                 paragraph.lineSpacing = format.lineSpacing; paragraph.paragraphSpacing = format.paragraphSpacing
                 paragraph.headIndent = format.headIndent; paragraph.firstLineHeadIndent = format.firstLineIndent
-                if let list = textList(format) { paragraph.textLists = [list] }
+                if format.list != .none, let previous = previousList, previous.format.list == format.list,
+                   previous.format.checked == format.checked, format.listStart == nil || format.listStart == previous.format.listStart {
+                    paragraph.textLists = [previous.list]
+                } else if let list = textList(format) {
+                    paragraph.textLists = [list]
+                    previousList = (format, list)
+                } else {
+                    previousList = nil
+                }
                 if let tail = format.tailIndent, tail > 0 { paragraph.tailIndent = -tail }
                 paragraph.defaultTabInterval = ParagraphFormat.defaultTabInterval
                 paragraph.tabStops = (format.tabStops ?? []).map { NSTextTab(textAlignment: .left, location: $0) }

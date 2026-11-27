@@ -1763,12 +1763,12 @@ extension AppModel {
             }
             guard let png = picture.pngData() else { return }
             let asset = try storeAsset(png, mediaType: "image/png")
-            let lower = area.y + area.height - 200
-            let image = CanvasBlock(order: 1, layout: .init(mode: .absolute, frame: .init(x: area.x, y: lower, width: 190, height: 130)),
+            let lower = area.y + area.height - 120
+            let image = CanvasBlock(order: 1, layout: .init(mode: .absolute, frame: .init(x: area.x, y: lower, width: 150, height: 100)),
                                     content: .image(AssetReference(hash: asset.hash, caption: "Figura 1 — Planta do apartamento")))
-            let owner = CanvasBlock(order: 2, layout: .init(mode: .absolute, frame: .init(x: area.x + area.width - 150, y: lower, width: 150, height: 56)),
+            let owner = CanvasBlock(order: 2, layout: .init(mode: .absolute, frame: .init(x: area.x + area.width - 140, y: lower, width: 140, height: 40)),
                                     content: .shape(Shape(kind: .rectangle, stroke: "#2563EB", fill: "#EFF6FF", lineWidth: 2, dash: .dashed)))
-            let tenant = CanvasBlock(order: 3, layout: .init(mode: .absolute, frame: .init(x: area.x + area.width - 150, y: lower + 100, width: 150, height: 56)),
+            let tenant = CanvasBlock(order: 3, layout: .init(mode: .absolute, frame: .init(x: area.x + area.width - 140, y: lower + 72, width: 140, height: 40)),
                                      content: .shape(Shape(kind: .ellipse, stroke: "#16A34A", fill: "#F0FDF4", lineWidth: 2, dash: .dotted)))
             let link = BlockRelation(sourceID: owner.id, targetID: tenant.id, kind: .connector, style: ConnectorStyle(color: "#111827", width: 2, dash: .dotted))
             var working = note

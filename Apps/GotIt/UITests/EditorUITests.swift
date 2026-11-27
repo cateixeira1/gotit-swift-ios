@@ -168,7 +168,7 @@ final class EditorUITests: XCTestCase {
         // Up on the text: the caret on the tab-stop line shows its markers on the ruler.
         let story = app.textViews.containing(NSPredicate(format: "value CONTAINS 'Aluguel'")).firstMatch
         if story.waitForExistence(timeout: 5) {
-            story.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.55)).tap()
+            story.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.645)).tap()
             sleep(1)
             shot("2-Regua-com-tabulacao-e-recuos")
         }
@@ -177,7 +177,7 @@ final class EditorUITests: XCTestCase {
         if hide.exists { hide.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
         sleep(1)
         let size = CGSize(width: 595.28, height: 841.89), area = CGRect(x: 85.04, y: 70.87, width: 425.2, height: 700.15)
-        let picture = CGPoint(x: area.minX + 95, y: area.maxY - 200 + 65)
+        let picture = CGPoint(x: area.minX + 75, y: area.maxY - 120 + 50)
         canvas.coordinate(withNormalizedOffset: CGVector(dx: picture.x / size.width, dy: picture.y / size.height)).tap()
         sleep(1)
         shot("3-Imagem-com-alcas-e-legenda")
@@ -207,14 +207,19 @@ final class EditorUITests: XCTestCase {
             if cite.exists {
                 cite.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
                 sleep(2)
+                // The source already cited in the note fills the fields; the preview shows the result.
+                let known = app.buttons.containing(NSPredicate(format: "label BEGINSWITH 'GONÇALVES'")).firstMatch
+                if known.exists { known.tap(); sleep(1) }
                 shot("6-Citacao-ABNT")
-                let cancel = app.buttons["Cancelar"]
-                if cancel.exists { cancel.tap() } else { app.navigationBars.buttons.firstMatch.tap() }
-                sleep(1)
+                let citeButton = app.buttons["abntCite"]
+                if citeButton.exists, citeButton.isEnabled { citeButton.tap() }
+                else if app.buttons["Cancelar"].exists { app.buttons["Cancelar"].tap() }
+                sleep(2)
+                shot("6b-Citacao-aplicada")
             }
         }
         if text.exists {
-            text.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.97)).tap()
+            text.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.645)).tap()
             sleep(1)
             let sign = app.buttons["signatureButton"]
             if sign.exists {

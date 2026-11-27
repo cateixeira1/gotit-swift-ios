@@ -126,6 +126,7 @@ final class WindowsPortTests: XCTestCase {
         let model = AppModel()
         await model.start()
         await model.createNote()
+        _ = model.caretOnOpen()      // the note's text box, as when it opens on screen
         let document = try XCTUnwrap(model.document)
         let story = try XCTUnwrap(model.mainStory(of: document))
         guard let block = document.blocks.first(where: { $0.id == story }) else { return XCTFail() }

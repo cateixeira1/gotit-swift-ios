@@ -141,6 +141,9 @@ import GotItDocx
 
     /// Inserts an object and lays the text out again around it.
     static func insert(_ block: CanvasBlock, story: UUID, in working: inout CanvasDocument, commands: inout [DocumentCommand]) throws {
+        // Reflow adds story boxes with their own orders, so the next free order is read now.
+        var block = block
+        block.order = (working.blocks.filter { $0.parentID == block.parentID }.map(\.order).max() ?? -1) + 1
         var list: [DocumentCommand] = [.insertBlock(block)]
         working = try CommandEngine.applying(list, to: working)
         if let page = block.pageID, let fragment = working.textFlowFragments(story: story).first(where: { working.pageID(for: $0.id) == page }) {

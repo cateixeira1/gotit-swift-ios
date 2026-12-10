@@ -15,7 +15,7 @@ let package = Package(
         .systemLibrary(name: "CSQLite", pkgConfig: "sqlite3", providers: [.apt(["libsqlite3-dev"])]),
         .target(name: "GotItDomain"),
         .target(name: "GotItCanvas", dependencies: ["GotItDomain"]),
-        .target(name: "GotItCanvasUI", dependencies: ["GotItDomain", "GotItCanvas"]),
+        .target(name: "GotItCanvasUI", dependencies: ["GotItDomain", "GotItCanvas", "GotItDocx"]),
         .target(name: "GotItPersistence", dependencies: ["GotItDomain", "CSQLite"], resources: [.process("Migrations")]),
         // Word documents (.docx): read and written in Swift alone, so it is tested on Linux too.
         .target(name: "GotItDocx", dependencies: ["GotItDomain"]),

@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 import GotItDomain
 import GotItPersistence
 
@@ -33,6 +34,7 @@ struct NotesSidebar: View {
     @State private var results: [AppModel.SearchResult] = []
     @State private var meaning: [AppModel.SearchResult] = []
     @State private var showSettings = false
+    @State private var openingWord = false
     private var searching: Bool { SearchText.query(query) != nil }
 
     // A scroll view of grouped cards, not a List: in a List the whole grid of tiles is one row,
@@ -78,6 +80,8 @@ struct NotesSidebar: View {
                         SidebarRow("Nova nota", systemImage: "plus") { Task { await model.createNote(); preferredColumn = .detail } }
                         SidebarRow("Nova nota simples", systemImage: "note.text") { Task { await model.createSimpleNote(); preferredColumn = .detail } }
                             .accessibilityIdentifier("newSimpleNote")
+                        SidebarRow("Abrir arquivo do Word…", systemImage: "doc.text") { openingWord = true }
+                            .accessibilityIdentifier("openWord")
                         SidebarRow("Nova Teia", systemImage: "point.3.connected.trianglepath.dotted") { Task { await model.createWeb(); preferredColumn = .detail } }
                         SidebarRow("Nova pasta", systemImage: "folder.badge.plus") { name = ""; naming = .create }
                             .accessibilityIdentifier("newFolder")
@@ -131,6 +135,10 @@ struct NotesSidebar: View {
             if !Task.isCancelled { meaning = related }
         }
         .sheet(isPresented: $showSettings) { AppSettingsView(model: model) }
+        .fileImporter(isPresented: $openingWord, allowedContentTypes: [.wordDocument]) { result in
+            guard case .success(let url) = result else { return }
+            Task { await model.openWord(url); preferredColumn = .detail }
+        }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button { showSettings = true } label: { Image(systemName: "gearshape") }.accessibilityLabel("Ajustes")

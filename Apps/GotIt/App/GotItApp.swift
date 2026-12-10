@@ -38,7 +38,7 @@ final class AppModel {
     var error: String?
     var isSaving = false
     var writeFailed = false
-    private var store: SQLiteStore?
+    private(set) var store: SQLiteStore?
     private var directory: URL?
     /// Edits on screen that SQLite has not committed yet, in order.
     private var pending: [PendingEdit] = []
@@ -551,7 +551,7 @@ final class AppModel {
     }
 
     /// A note or Teia just made goes into the folder being shown.
-    private func file(_ document: CanvasDocument) async throws {
+    func file(_ document: CanvasDocument) async throws {
         guard let store, let folder = currentFolder else { return }
         try await store.moveDocument(document.id, to: folder)
     }
@@ -927,7 +927,7 @@ final class AppModel {
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
-    private func storeAsset(_ data: Data, mediaType: String) throws -> Asset {
+    func storeAsset(_ data: Data, mediaType: String) throws -> Asset {
         guard let directory else { throw DocumentError.invalid("Storage unavailable") }
         let hash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
         let destination = directory.appendingPathComponent("assets").appendingPathComponent(hash)
@@ -1533,6 +1533,10 @@ struct AppScreen: View {
                                     do { sharing = ShareFile(url: try model.exportPDF(of: document)) }
                                     catch { model.error = "Não foi possível criar o PDF: \(error.localizedDescription)" }
                                 }.accessibilityIdentifier("exportPDF")
+                                Button("Exportar como Word (.docx)", systemImage: "doc.text") {
+                                    do { sharing = ShareFile(url: try model.exportWord(of: document)) }
+                                    catch { model.error = "Não foi possível criar o documento do Word: \(error.localizedDescription)" }
+                                }.accessibilityIdentifier("exportWord")
                                 // Opens in Prumo through "Abrir em…" (Prumo PDF is there when installed).
                                 Button("Exportar para o Prumo PDF", systemImage: "arrow.up.forward.app") {
                                     do { PrumoPDF.open(try model.exportPDF(of: document)) }

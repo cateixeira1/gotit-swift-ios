@@ -270,7 +270,7 @@ private struct Writer {
                     result.append(WordParagraph(runs: current, start: start, end: position))
                     current = []; start = position
                 }
-                if !piece.isEmpty || current.isEmpty { current.append(TextRun(piece, style: run.style)) }
+                if !piece.isEmpty { current.append(TextRun(piece, style: run.style)) }
                 position += (piece as NSString).length
             }
         }

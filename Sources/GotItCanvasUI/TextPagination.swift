@@ -117,11 +117,15 @@ public struct TextFlowFocus {
             let glyphs = manager.glyphRange(for: container)
             let local = manager.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
             var range = NSRange(location: local.location + base, length: local.length)
-            guard range.length > 0 || total == 0 else {
+            // A page that objects cover from top to bottom (a table continued from the page before,
+            // as documents from Word have) holds none of the text: it goes on to the next page.
+            let covered = range.length == 0 && total > 0 && offset < total && !container.exclusionPaths.isEmpty
+            if covered { range = NSRange(location: offset, length: 0) }
+            guard range.length > 0 || total == 0 || covered else {
                 throw DocumentError.invalid("A área de texto não comporta uma linha. Aumente o bloco ou reduza a fonte.")
             }
             var end = NSMaxRange(range)
-            guard end > offset || total == 0 else { throw DocumentError.invalid("Text layout made no progress") }
+            guard end > offset || total == 0 || covered else { throw DocumentError.invalid("Text layout made no progress") }
             // A title (or a paragraph marked "manter com o seguinte") never ends a page: it goes to
             // the next one with the paragraph it belongs to, unless it is all the page holds.
             let cut = min(keepWithNextCut(text, pageStart: range.location, pageEnd: end), pageBreakCut(text, pageStart: range.location, pageEnd: end))

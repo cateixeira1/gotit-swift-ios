@@ -124,7 +124,7 @@ public struct TextFlowFocus {
             guard end > offset || total == 0 else { throw DocumentError.invalid("Text layout made no progress") }
             // A title (or a paragraph marked "manter com o seguinte") never ends a page: it goes to
             // the next one with the paragraph it belongs to, unless it is all the page holds.
-            let cut = keepWithNextCut(text, pageStart: range.location, pageEnd: end)
+            let cut = min(keepWithNextCut(text, pageStart: range.location, pageEnd: end), pageBreakCut(text, pageStart: range.location, pageEnd: end))
             if cut < end {
                 range.length = cut - range.location; end = cut
                 storage = NSTextStorage(attributedString: text.attributedSubstring(from: NSRange(location: cut, length: total - cut)))
@@ -187,6 +187,19 @@ public struct TextFlowFocus {
             cut = paragraph.location
         }
         return cut
+    }
+
+    /// Where a page ending at `pageEnd` must end instead because a paragraph on it starts a new
+    /// page ("quebra de página antes"): at the first such paragraph after the page's first one.
+    static func pageBreakCut(_ text: NSAttributedString, pageStart: Int, pageEnd: Int) -> Int {
+        guard pageEnd > pageStart, pageStart < text.length else { return pageEnd }
+        let ns = text.string as NSString
+        var location = NSMaxRange(ns.paragraphRange(for: NSRange(location: pageStart, length: 0)))
+        while location < pageEnd, location < text.length {
+            if (text.attribute(.gotItPageBreak, at: location, effectiveRange: nil) as? NSNumber)?.boolValue == true { return location }
+            location = NSMaxRange(ns.paragraphRange(for: NSRange(location: location, length: 0)))
+        }
+        return pageEnd
     }
 
     static func keepsWithNext(_ text: NSAttributedString, _ paragraph: NSRange) -> Bool {

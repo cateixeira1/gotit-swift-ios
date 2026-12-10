@@ -6,7 +6,7 @@ name: Unsigned IPA
 
 on:
   push:
-    branches: [main, 'codex/**']
+    branches: [main, 'codex/**', 'claude/**']
   workflow_dispatch:
 
 permissions:

@@ -11,6 +11,8 @@ extension NSAttributedString.Key {
     static let gotItRuledShift = NSAttributedString.Key("GotItRuledShift")
     /// "Manter com o parágrafo seguinte": the paragraph stays on the page of the next one.
     static let gotItKeepWithNext = NSAttributedString.Key("GotItKeepWithNext")
+    /// "Quebra de página antes": the paragraph starts a new page (documents from Word).
+    static let gotItPageBreak = NSAttributedString.Key("GotItPageBreak")
 }
 
 @MainActor
@@ -113,6 +115,7 @@ enum TextBridge {
             if style.baseline == .subscript { attributes[.baselineOffset] = -font.pointSize * 0.2 }
             if let named = style.namedStyle { attributes[.gotItNamedStyle] = named }
             if style.paragraph?.keepWithNext == true { attributes[.gotItKeepWithNext] = NSNumber(value: true) }
+            if style.paragraph?.pageBreakBefore == true { attributes[.gotItPageBreak] = NSNumber(value: true) }
             output.append(NSAttributedString(string: run.text, attributes: attributes))
         }
         return output
@@ -244,9 +247,11 @@ enum TextBridge {
             var stops = (paragraph?.tabStops ?? []).map { Double($0.location) }
             if stops == NSParagraphStyle.default.tabStops.map({ Double($0.location) }) { stops = [] }
             let keep = (attributes[.gotItKeepWithNext] as? NSNumber)?.boolValue == true ? true : nil
+            let pageBreak = (attributes[.gotItPageBreak] as? NSNumber)?.boolValue == true ? true : nil
             let format = ParagraphFormat(lineSpacing: Double(paragraph?.lineSpacing ?? 0), paragraphSpacing: Double(paragraph?.paragraphSpacing ?? 0),
                                          headIndent: Double(paragraph?.headIndent ?? 0), firstLineIndent: Double(paragraph?.firstLineHeadIndent ?? 0), list: list,
-                                         tailIndent: tail, tabStops: stops.isEmpty ? nil : stops, keepWithNext: keep, checked: checked, listStart: start)
+                                         tailIndent: tail, tabStops: stops.isEmpty ? nil : stops, keepWithNext: keep, checked: checked, listStart: start,
+                                         pageBreakBefore: pageBreak)
             let style = BlockStyle(fontName: TextBridge.storedName(of: font), fontSize: font.map { Double($0.pointSize) },
                 bold: font?.fontDescriptor.symbolicTraits.contains(.traitBold), italic: font?.fontDescriptor.symbolicTraits.contains(.traitItalic),
                 foreground: (attributes[.foregroundColor] as? UIColor)?.hex, background: (attributes[.backgroundColor] as? UIColor)?.hex,

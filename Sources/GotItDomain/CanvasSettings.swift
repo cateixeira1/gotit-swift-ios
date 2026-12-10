@@ -128,12 +128,15 @@ public struct ParagraphFormat: Codable, Equatable, Sendable {
     public var checked: Bool?
     /// Number the list starts at (lists typed as "3. " or "c) "). Nil: 1.
     public var listStart: Int?
+    /// Starts on a new page (a page break before it, as in Word). Nil: no.
+    public var pageBreakBefore: Bool?
     public init(lineSpacing: Double = 0, paragraphSpacing: Double = 0, headIndent: Double = 0, firstLineIndent: Double = 0, list: TextListKind = .none,
-                tailIndent: Double? = nil, tabStops: [Double]? = nil, keepWithNext: Bool? = nil, checked: Bool? = nil, listStart: Int? = nil) {
+                tailIndent: Double? = nil, tabStops: [Double]? = nil, keepWithNext: Bool? = nil, checked: Bool? = nil, listStart: Int? = nil,
+                pageBreakBefore: Bool? = nil) {
         self.lineSpacing = lineSpacing; self.paragraphSpacing = paragraphSpacing
         self.headIndent = headIndent; self.firstLineIndent = firstLineIndent; self.list = list
         self.tailIndent = tailIndent; self.tabStops = tabStops; self.keepWithNext = keepWithNext; self.checked = checked
-        self.listStart = listStart
+        self.listStart = listStart; self.pageBreakBefore = pageBreakBefore
     }
     /// The default distance between tab stops: 1.25 cm, as in Word.
     public static let defaultTabInterval = 1.25 / 2.54 * 72

@@ -200,6 +200,24 @@ extension CanvasViewController {
                 insertNewParagraph(textView, at: range.location, newline: current) { $0 = bodyAttributes }
                 return true
             }
+            if paragraph.location < ns.length,
+               (storage.attribute(.gotItPageBreak, at: paragraph.location, effectiveRange: nil) as? NSNumber)?.boolValue == true {
+                // Enter in a paragraph that starts a new page: only that paragraph keeps the
+                // break, not the one Enter makes (nor the blank line made before it).
+                var attributes = textView.typingAttributes
+                attributes[.gotItPageBreak] = nil
+                storage.replaceCharacters(in: NSRange(location: range.location, length: 0), with: NSAttributedString(string: "\n", attributes: attributes))
+                if range.location > paragraph.location {
+                    let start = range.location + 1
+                    let end = min(storage.length, NSMaxRange(paragraph) + 1)
+                    if end > start { storage.removeAttribute(.gotItPageBreak, range: NSRange(location: start, length: end - start)) }
+                }
+                textView.selectedRange = NSRange(location: range.location + 1, length: 0)
+                textView.typingAttributes = attributes
+                textViewDidChange(textView)
+                syncFormat(textView)
+                return true
+            }
             return false
         }
         if text.isEmpty, range.length == 1, range.location < ns.length, ns.character(at: range.location) == 10,

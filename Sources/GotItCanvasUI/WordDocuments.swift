@@ -379,7 +379,7 @@ import GotItDocx
                 objects.append(DocxObject(kind: .table(table.scaled(toWidth: frame.width, height: frame.height)), placement: .inline(alignment),
                                           offset: offset(atY: frame.y, page: pageID)))
             case .image(let reference) where presentation.rotationRadians == 0 && presentation.imageCrop == nil && presentation.imageMask == nil:
-                guard let picture = picture(reference.hash, document: document, image: image, data: data) else { continue }
+                guard let picture = Self.picture(reference.hash, document: document, image: image, data: data) else { continue }
                 var docx = picture
                 docx.width = frame.width; docx.height = frame.height; docx.caption = reference.caption
                 let wrap = presentation.wrap == .inherit ? (canvas.textAvoidsObjects ? TextWrapMode.bounds : .none) : presentation.wrap

@@ -40,7 +40,7 @@ final class AssistantTests: XCTestCase {
         // A short note is not summarized (no model call).
         note.blocks = [CanvasBlock(order: 0, content: .text(RichText("O contrato de locação vence em março.")))]
         assistant.run(.summary, on: note)
-        XCTAssertEqual(assistant.last?.failure?.contains("curta"), true)
+        XCTAssertEqual(assistant.last?.failure?.contains("curto"), true)
         XCTAssertFalse(assistant.isWorking)
         let noCall = await generator.prompts
         XCTAssertTrue(noCall.isEmpty)

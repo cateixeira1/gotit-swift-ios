@@ -56,6 +56,11 @@ enum TemporaryFiles {
 
     static func isOurs(_ name: String) -> Bool {
         if ["gravacao-", "GotIt-tracos-", "gotit-medicao-"].contains(where: { name.hasPrefix($0) }) { return true }
+        // Folders of exported Word and PDF copies ("Word-<UUID>", "PDF-<UUID>"): the document in clear,
+        // left behind after the share sheet closes (security review, 11/12/2026).
+        for prefix in ["Word-", "PDF-"] where name.hasPrefix(prefix) {
+            if UUID(uuidString: String(name.dropFirst(prefix.count))) != nil { return true }
+        }
         // Copies named by a UUID, with or without an extension.
         return UUID(uuidString: String(name.prefix(36))) != nil && (name.count == 36 || name.dropFirst(36).first == ".")
     }

@@ -130,4 +130,13 @@ final class WordFilesTests: XCTestCase {
         WordLinks.link(otherID, to: other, losses: [])
         XCTAssertNil(WordLinks.entry(otherID))
     }
+
+    /// Exported Word and PDF copies are left in the temporary folder by the share sheet: the next
+    /// launch removes them (security review, 11/12/2026). Other names stay.
+    func testExportedCopiesAreTemporaryLeftovers() {
+        XCTAssertTrue(TemporaryFiles.isOurs("Word-\(UUID().uuidString)"))
+        XCTAssertTrue(TemporaryFiles.isOurs("PDF-\(UUID().uuidString)"))
+        XCTAssertFalse(TemporaryFiles.isOurs("Word-relatorio"))
+        XCTAssertFalse(TemporaryFiles.isOurs("PDF-"))
+    }
 }

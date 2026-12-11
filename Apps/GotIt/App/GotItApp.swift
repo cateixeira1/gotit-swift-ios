@@ -53,6 +53,8 @@ final class AppModel {
     private var holdSaves = false
     #endif
     private var nextAssetCleanup = Date.distantPast
+    /// Pictures kept for headers and footers and the header and footer of every new document.
+    private(set) var bandLibrary = BandLibrary()
     private let images = NSCache<NSString, UIImage>()
     /// Search by meaning (optional, model downloaded on request).
     let semantic = SemanticSearch()
@@ -78,6 +80,7 @@ final class AppModel {
             DataProtection.protectExistingFiles(in: [root] + [DerivedImages.folder, PreviewCache.folder].compactMap { $0 })
             TemporaryFiles.removeLeftovers()
             directory = root
+            loadBandLibrary()
             let repository = try SQLiteStore(url: root.appendingPathComponent("notes.sqlite"))
             store = repository
             await recoverPendingEdits(root: root, store: repository)
@@ -638,6 +641,8 @@ final class AppModel {
             // A4 with Word's margins: the text area of a new Word document.
             var note = CanvasDocument(title: "Documento \(summaries.filter { $0.kind == .note }.count + 1)", defaultStyle: .init(fontSize: 18))
             note.canvas.margins = .word
+            // The header and footer chosen for every new document (PageSetupView).
+            bandLibrary.applyDefaults(to: &note)
             document = try await store.create(note)
             if let created = document { try await file(created) }
             try await refresh()
@@ -745,7 +750,7 @@ final class AppModel {
                     ((try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantFuture) < Date().addingTimeInterval(-86400)
             }
         guard !candidates.isEmpty else { return }
-        let retained = try await store.retainedAssetHashes()
+        let retained = try await store.retainedAssetHashes().union(bandLibrary.retainedHashes)
         for url in candidates where !retained.contains(url.lastPathComponent) {
             try FileManager.default.removeItem(at: url); images.removeObject(forKey: url.lastPathComponent as NSString)
             DerivedImages.remove(url.lastPathComponent)
@@ -1273,6 +1278,48 @@ final class AppModel {
             enqueue(commands)
         } catch DocumentError.invalid(let reason) { self.error = reason }
         catch { self.error = String(describing: error) }
+    }
+
+    // MARK: Header and footer gallery
+
+    private var bandLibraryURL: URL? { directory?.appendingPathComponent(BandLibrary.fileName) }
+
+    /// Read once at start. Pictures whose file is gone (or a file that cannot be read) are left out.
+    private func loadBandLibrary() {
+        guard let url = bandLibraryURL, let data = try? Data(contentsOf: url),
+              let decoded = try? JSONDecoder().decode(BandLibrary.self, from: data) else { return }
+        var library = decoded.sanitized()
+        library.gallery.removeAll { item in assetURL(item.asset.hash).map { !FileManager.default.fileExists(atPath: $0.path) } ?? true }
+        bandLibrary = library
+    }
+
+    /// Written beside the notes, protected like them (unreadable while the device is locked).
+    private func saveBandLibrary() {
+        guard let url = bandLibraryURL else { return }
+        do {
+            let data = try JSONEncoder().encode(bandLibrary)
+            try data.write(to: url, options: [.atomic, .completeFileProtectionUnlessOpen])
+        } catch { self.error = "Não foi possível guardar a galeria de cabeçalhos e rodapés. \(error.localizedDescription)" }
+    }
+
+    func keepInBandGallery(_ asset: Asset, name: String) {
+        bandLibrary.add(asset, name: name)
+        saveBandLibrary()
+    }
+
+    func renameBandPicture(_ id: UUID, to name: String) { bandLibrary.rename(id, to: name); saveBandLibrary() }
+
+    func removeBandPicture(_ id: UUID) { bandLibrary.remove(id); saveBandLibrary() }
+
+    /// The header and/or footer every new document opens with (nil: none).
+    func setDefaultBands(header: PageBand?, footer: PageBand?) {
+        bandLibrary.header = header; bandLibrary.footer = footer
+        // A default picture stays in the gallery, so it is kept on disk and can be registered in new notes.
+        for band in [header, footer].compactMap({ $0 }) {
+            if let hash = band.image, bandLibrary.item(hash: hash) == nil,
+               let asset = document?.assets.first(where: { $0.hash == hash }) { bandLibrary.add(asset, name: "Imagem do documento") }
+        }
+        saveBandLibrary()
     }
 
     /// A picture for the header or footer from a file: an image as it is, or the first page of a

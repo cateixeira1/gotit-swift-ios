@@ -40,7 +40,7 @@ jobs:
           -destination 'generic/platform=iOS'
           -derivedDataPath "$RUNNER_TEMP/GotItDevice"
           CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
-          MARKETING_VERSION=0.2
+          MARKETING_VERSION=0.3
           CURRENT_PROJECT_VERSION=${{ github.run_number }}
           INFOPLIST_KEY_CFBundleDisplayName="Got It!"
           build
@@ -56,7 +56,7 @@ jobs:
           cp -R "$APP" "$RUNNER_TEMP/ipa/Payload/"
           cd "$RUNNER_TEMP/ipa"
           SHORT_SHA=$(echo "$GITHUB_SHA" | cut -c1-7)
-          zip -qry "GotIt-0.2-${{ github.run_number }}-$SHORT_SHA.ipa" Payload
+          zip -qry "GotIt-0.3-${{ github.run_number }}-$SHORT_SHA.ipa" Payload
           ls -l *.ipa
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

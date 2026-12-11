@@ -110,7 +110,7 @@ struct AudioRecorderView: View {
                     if transcribe {
                         Picker("Transcrição", selection: $placement) {
                             Text("Bloco ao lado").tag(AppModel.TranscriptPlacement.card.rawValue)
-                            Text("Texto na nota").tag(AppModel.TranscriptPlacement.text.rawValue)
+                            Text("Texto no documento").tag(AppModel.TranscriptPlacement.text.rawValue)
                         }.pickerStyle(.segmented)
                         Picker("Idioma", selection: $language) {
                             ForEach(AudioTranscription.languages, id: \.id) { Text($0.name).tag($0.id) }

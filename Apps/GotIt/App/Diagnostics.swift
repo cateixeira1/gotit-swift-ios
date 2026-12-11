@@ -228,7 +228,7 @@ struct DiagnosticsView: View {
         NavigationStack {
             List {
                 Section {
-                    Text("Mede neste aparelho o tempo de cada tecla em textos longos, de gravar cada edição, de salvar desenhos e de reconhecer formas, a velocidade do assistente (se o modelo estiver baixado), além da memória usada. Usa dados de teste temporários: suas notas não são alteradas. Leva alguns segundos (com o assistente, cerca de um minuto).")
+                    Text("Mede neste aparelho o tempo de cada tecla em textos longos, de gravar cada edição, de salvar desenhos e de reconhecer formas, a velocidade do assistente (se o modelo estiver baixado), além da memória usada. Usa dados de teste temporários: seus documentos não são alterados. Leva alguns segundos (com o assistente, cerca de um minuto).")
                         .font(.callout).foregroundStyle(.secondary)
                 }
                 if running {

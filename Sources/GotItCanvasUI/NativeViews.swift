@@ -493,7 +493,7 @@ final class CanvasObjectView: UIView, UIContextMenuInteractionDelegate {
             if let preview = note?.preview { preview.draw(in: previewFrame) }
             else { UIColor.white.setFill(); UIBezierPath(rect: previewFrame).fill() }
             UIColor(hex: "#AEB6C1").setStroke(); let frame = UIBezierPath(rect: previewFrame); frame.lineWidth = 1; frame.stroke()
-            let title = note?.title ?? "Nota indisponível"
+            let title = note?.title ?? "Documento indisponível"
             (title as NSString).draw(in: CGRect(x: 10, y: bounds.height - 52, width: bounds.width - 20, height: 24), withAttributes: [.font: UIFont.boldSystemFont(ofSize: 14), .foregroundColor: UIColor.black])
             if let note { (note.createdAt.formatted(date: .abbreviated, time: .shortened) as NSString).draw(in: CGRect(x: 10, y: bounds.height - 27, width: bounds.width - 20, height: 20), withAttributes: [.font: UIFont.systemFont(ofSize: 11), .foregroundColor: UIColor.darkGray]) }
             accessibilityLabel = title

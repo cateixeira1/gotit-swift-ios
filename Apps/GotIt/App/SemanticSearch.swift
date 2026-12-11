@@ -255,7 +255,7 @@ final class SemanticSearch {
             } catch {
                 guard let self, self.generation == current else { return }
                 self.indexing = nil
-                if !Task.isCancelled, !(error is CancellationError) { self.state = .failed("A leitura das notas parou: \(error.localizedDescription)") }
+                if !Task.isCancelled, !(error is CancellationError) { self.state = .failed("A leitura dos documentos parou: \(error.localizedDescription)") }
             }
         }
     }
@@ -293,8 +293,8 @@ struct SemanticSearchSettings: View {
     var body: some View {
             Form {
                 Section {
-                    Text("Encontra notas pelo assunto, não só pelas palavras: buscar “contrato de aluguel” também acha uma nota sobre “locação do apartamento”.")
-                    Text("Usa o modelo EmbeddingGemma 2, do Google (licença Apache 2.0), baixado uma vez (165 MB). Depois tudo roda no próprio aparelho, sem internet; nada das suas notas sai dele.")
+                    Text("Encontra documentos pelo assunto, não só pelas palavras: buscar “contrato de aluguel” também acha um documento sobre “locação do apartamento”.")
+                    Text("Usa o modelo EmbeddingGemma 2, do Google (licença Apache 2.0), baixado uma vez (165 MB). Depois tudo roda no próprio aparelho, sem internet; nada dos seus documentos sai dele.")
                         .foregroundStyle(.secondary)
                 }
                 Section {
@@ -324,7 +324,7 @@ struct SemanticSearchSettings: View {
             .confirmationDialog("Apagar o modelo?", isPresented: $confirmRemoval, titleVisibility: .visible) {
                 Button("Apagar modelo e índice", role: .destructive) { Task { await search.disable(removingModel: true) } }
             } message: {
-                Text("Libera 165 MB. As notas não são afetadas; para voltar a usar, o modelo é baixado de novo.")
+                Text("Libera 165 MB. Os documentos não são afetados; para voltar a usar, o modelo é baixado de novo.")
             }
     }
 
@@ -337,9 +337,9 @@ struct SemanticSearchSettings: View {
             Text("Mantenha o app aberto até terminar.").font(.footnote).foregroundStyle(.secondary)
         case .checking: ProgressView { Text("Conferindo o arquivo baixado…") }
         case .indexing(let done, let total):
-            ProgressView(value: total > 0 ? Double(done) / Double(total) : 0) { Text("Lendo as notas: \(done) de \(total)") }
-            Text("A busca já funciona com as notas lidas. Continua quando o app está aberto.").font(.footnote).foregroundStyle(.secondary)
-        case .ready: Label("Pronta. As notas são relidas alguns segundos depois de cada mudança.", systemImage: "checkmark.circle")
+            ProgressView(value: total > 0 ? Double(done) / Double(total) : 0) { Text("Lendo os documentos: \(done) de \(total)") }
+            Text("A busca já funciona com os documentos lidos. Continua quando o app está aberto.").font(.footnote).foregroundStyle(.secondary)
+        case .ready: Label("Pronta. Os documentos são relidos alguns segundos depois de cada mudança.", systemImage: "checkmark.circle")
         case .failed(let message): Label(message, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
         }
     }

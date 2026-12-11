@@ -108,7 +108,7 @@ struct PageSetupView: View {
                 }
             }
         } header: { Text(title) } footer: {
-            if which == .footer { Text("O texto da nota fica fora do cabeçalho e do rodapé. Objetos podem entrar neles: uma linha tracejada mostra o limite enquanto você os move.") }
+            if which == .footer { Text("O texto do documento fica fora do cabeçalho e do rodapé. Objetos podem entrar neles: uma linha tracejada mostra o limite enquanto você os move.") }
         }
     }
 }

@@ -85,7 +85,7 @@ struct AssistantChat: View {
             HStack(spacing: 8) { ProgressView(); Text(status).foregroundStyle(.secondary) }
         }
         if let proposal = message.proposal, !proposal.isEmpty {
-            ProposalCard(proposal: proposal, applied: message.applied, canApply: message.documentID == model.document?.id) { title, folder, tasks in
+            ProposalCard(proposal: proposal, applied: message.applied, canApply: message.documentID == model.document?.id, words: ItemWords(model.document)) { title, folder, tasks in
                 guard let target = message.documentID else { return }
                 Task { if await model.apply(proposal, title: title, folder: folder, tasks: tasks, to: target) { assistant.markApplied(message.id) } }
             }
@@ -96,7 +96,7 @@ struct AssistantChat: View {
             Label(failure, systemImage: "exclamationmark.triangle").foregroundStyle(.secondary).font(.subheadline)
         }
         if message.noteWasCut {
-            Text("O documento é longo: li só o começo (cerca de \(AssistantPrompts.noteLimit / 1000) mil caracteres).")
+            Text("\(ItemWords(model.document).The) é \(ItemWords(model.document).g("longo", "longa")): li só o começo (cerca de \(AssistantPrompts.noteLimit / 1000) mil caracteres).")
                 .font(.footnote).foregroundStyle(.secondary)
         }
         let done = !message.text.isEmpty && !(assistant.isWorking && message.id == assistant.last?.id)
@@ -127,7 +127,7 @@ struct AssistantChat: View {
                 if let target = message.documentID, target == model.document?.id {
                     Button {
                         Task { if await model.insertAssistantText(withSources(message)) { dismiss() } }
-                    } label: { Label("Inserir no documento", systemImage: "text.insert") }
+                    } label: { Label("Inserir \(ItemWords(model.document).inThe)", systemImage: "text.insert") }
                 }
             }
             .font(.footnote).buttonStyle(.borderless)
@@ -158,7 +158,7 @@ struct AssistantChat: View {
                     HStack(spacing: 8) {
                         ForEach(Assistant.Action.allCases) { action in
                             Button { assistant.run(action, on: note, folders: model.folders.map(\.name), folder: model.openNoteFolderName) } label: {
-                                Label(action.title, systemImage: action.symbol).font(.subheadline)
+                                Label(action.title(for: ItemWords(note)), systemImage: action.symbol).font(.subheadline)
                                     .padding(.horizontal, 14).padding(.vertical, 8)
                                     .background(Color(uiColor: .secondarySystemBackground), in: Capsule())
                                     .overlay(Capsule().stroke(Color.primary.opacity(0.08)))
@@ -326,6 +326,7 @@ struct ProposalCard: View {
     let proposal: NoteProposals.Proposal
     let applied: Bool
     let canApply: Bool
+    var words = ItemWords(isNote: false)
     let apply: (_ title: Bool, _ folder: Bool, _ tasks: [String]) -> Void
     @State private var useTitle = true
     @State private var useFolder = true
@@ -342,7 +343,7 @@ struct ProposalCard: View {
             if let title = proposal.title { choice("Título: \(title)", isOn: $useTitle) }
             if let folder = proposal.folder { choice("Mover para a pasta \(folder)", isOn: $useFolder) }
             if !proposal.tasks.isEmpty {
-                Text("Pendências (inseridas no documento)").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                Text("Pendências (inseridas \(words.inThe))").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                 ForEach(proposal.tasks, id: \.self) { task in
                     choice(task, isOn: Binding(get: { tasks.contains(task) }, set: { on in
                         var set = tasks; if on { set.insert(task) } else { set.remove(task) }; chosenTasks = set
@@ -359,7 +360,7 @@ struct ProposalCard: View {
                     .buttonStyle(.borderedProminent).disabled(nothingChosen)
                     .accessibilityIdentifier("applyProposal")
             } else {
-                Text("Abra o documento para aplicar.").font(.footnote).foregroundStyle(.secondary)
+                Text("Abra \(words.the) para aplicar.").font(.footnote).foregroundStyle(.secondary)
             }
         }
         .disabled(applied)

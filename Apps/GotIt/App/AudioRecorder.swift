@@ -1,5 +1,6 @@
 import SwiftUI
 import AVFoundation
+import GotItDomain
 
 /// Records audio for a note: record, pause and continue, then "Concluir" puts it on the page
 /// (and transcribes it on the device when "Transcrever" is on).
@@ -63,6 +64,8 @@ import AVFoundation
 }
 
 struct AudioRecorderView: View {
+    /// "Texto no documento" / "Texto na nota".
+    var words = ItemWords(isNote: false)
     let onDone: (URL, AppModel.TranscriptPlacement?) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var recording = AudioRecording()
@@ -110,7 +113,7 @@ struct AudioRecorderView: View {
                     if transcribe {
                         Picker("Transcrição", selection: $placement) {
                             Text("Bloco ao lado").tag(AppModel.TranscriptPlacement.card.rawValue)
-                            Text("Texto no documento").tag(AppModel.TranscriptPlacement.text.rawValue)
+                            Text("Texto \(words.inThe)").tag(AppModel.TranscriptPlacement.text.rawValue)
                         }.pickerStyle(.segmented)
                         Picker("Idioma", selection: $language) {
                             ForEach(AudioTranscription.languages, id: \.id) { Text($0.name).tag($0.id) }

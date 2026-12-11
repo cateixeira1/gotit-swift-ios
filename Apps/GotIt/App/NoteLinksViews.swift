@@ -46,8 +46,8 @@ struct BacklinksView: View {
             List {
                 if let sources {
                     if sources.isEmpty {
-                        ContentUnavailableView("Nenhum documento cita este", systemImage: "link",
-                                               description: Text("Use “Ligar a outro documento…” no menu do texto de outro documento, ou ponha este documento numa Teia."))
+                        ContentUnavailableView("Nada cita \(ItemWords(model.document).this)", systemImage: "link",
+                                               description: Text("Use “Ligar a outro documento…” no menu do texto de outro documento, ou ponha \(ItemWords(model.document).this) numa Teia."))
                     }
                     ForEach(sources) { summary in
                         Button {
@@ -59,7 +59,7 @@ struct BacklinksView: View {
                     }
                 } else { ProgressView() }
             }
-            .navigationTitle("Citado em").navigationBarTitleDisplayMode(.inline)
+            .navigationTitle(ItemWords(model.document).g("Citado em", "Citada em")).navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("OK") { dismiss() } } }
             .task { sources = await model.backlinks(to: documentID) }
         }

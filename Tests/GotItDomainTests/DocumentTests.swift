@@ -333,3 +333,11 @@ func rejectsInvalidDimensions(_ width: Double) {
     #expect(shifted.withUnsafeBytes { SemanticChunks.similarity(a, stored: UnsafeRawBufferPointer(rebasing: $0[1...])) } == SemanticChunks.similarity(a, b))
     #expect(Data().withUnsafeBytes { SemanticChunks.similarity(a, stored: $0) } == 0)
 }
+
+@Test func itemWordsFollowTheKindOfPage() {
+    var note = CanvasDocument(title: "Nota 1")
+    #expect(ItemWords(note).this == "este documento" && ItemWords(note).g("salvo", "salva") == "salvo")
+    note.canvas = .simpleNote()
+    #expect(ItemWords(note).this == "esta nota" && ItemWords(note).ofThis == "desta nota" && ItemWords(note).g("salvo", "salva") == "salva")
+    #expect(ItemWords(nil).Noun == "Documento")
+}

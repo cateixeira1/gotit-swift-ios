@@ -53,7 +53,7 @@ struct NotesSidebar: View {
                         ForEach(results) { result in resultRow(result) }
                     }
                     if !meaning.isEmpty {
-                        SidebarGroup(header: "Por significado", footer: "Notas sobre o mesmo assunto, mesmo sem as palavras buscadas. Calculado no próprio aparelho.") {
+                        SidebarGroup(header: "Por significado", footer: "Documentos sobre o mesmo assunto, mesmo sem as palavras buscadas. Calculado no próprio aparelho.") {
                             ForEach(meaning) { result in resultRow(result) }
                         }
                     }
@@ -65,20 +65,20 @@ struct NotesSidebar: View {
                             .accessibilityIdentifier("allBack")
                     }
                     if all.isEmpty {
-                        Text(kind == .web ? "Nenhuma Teia aqui." : "Nenhuma nota aqui.").foregroundStyle(.secondary).padding(.horizontal, 20)
+                        Text(kind == .web ? "Nenhuma Teia aqui." : "Nenhum documento ou nota aqui.").foregroundStyle(.secondary).padding(.horizontal, 20)
                     } else {
-                        SidebarGroup(header: "\(all.count) \(kind == .web ? (all.count == 1 ? "Teia" : "Teias") : (all.count == 1 ? "nota" : "notas"))", card: false) {
+                        SidebarGroup(header: "\(all.count) \(kind == .web ? (all.count == 1 ? "Teia" : "Teias") : (all.count == 1 ? "item" : "itens"))", card: false) {
                             documentGrid(all)
                         }
                     }
                 } else {
-                    SidebarGroup(header: model.currentFolder == nil ? "Notas e Teias" : model.folderName(model.currentFolder)) {
+                    SidebarGroup(header: model.currentFolder == nil ? "Documentos e Teias" : model.folderName(model.currentFolder)) {
                         if let current = model.folder(model.currentFolder) {
                             SidebarRow("Voltar para \(model.folderName(current.parentID))", systemImage: "chevron.backward") { model.currentFolder = current.parentID }
                                 .accessibilityIdentifier("folderBack")
                         }
-                        SidebarRow("Nova nota", systemImage: "plus") { Task { await model.createNote(); preferredColumn = .detail } }
-                        SidebarRow("Nova nota simples", systemImage: "note.text") { Task { await model.createSimpleNote(); preferredColumn = .detail } }
+                        SidebarRow("Novo documento", systemImage: "plus") { Task { await model.createNote(); preferredColumn = .detail } }
+                        SidebarRow("Nova nota", systemImage: "note.text") { Task { await model.createSimpleNote(); preferredColumn = .detail } }
                             .accessibilityIdentifier("newSimpleNote")
                         SidebarRow("Abrir arquivo do Word…", systemImage: "doc.text") { openingWord = true }
                             .accessibilityIdentifier("openWord")
@@ -91,7 +91,7 @@ struct NotesSidebar: View {
                     ForEach([DocumentKind.note, .web], id: \.self) { kind in
                         let recent = model.recent(kind, limit: AppModel.recentLimit)
                         if !recent.isEmpty {
-                            SidebarGroup(header: kind == .web ? "Teias" : "Notas", card: false) {
+                            SidebarGroup(header: kind == .web ? "Teias" : "Documentos e notas", card: false) {
                                 VStack(spacing: 14) {
                                     documentGrid(recent)
                                     allButton(kind)
@@ -118,7 +118,7 @@ struct NotesSidebar: View {
         }
         .scrollDismissesKeyboard(.immediately)
         .background(Color(uiColor: .systemGroupedBackground))
-        .searchable(text: $query, placement: .sidebar, prompt: "Buscar nas notas")
+        .searchable(text: $query, placement: .sidebar, prompt: "Buscar nos documentos e notas")
         .task(id: query) {
             // A short pause after typing, then the index is asked (it answers in milliseconds).
             guard searching else { results = []; meaning = []; return }
@@ -144,7 +144,7 @@ struct NotesSidebar: View {
                 Button { showSettings = true } label: { Image(systemName: "gearshape") }.accessibilityLabel("Ajustes")
             }
         }
-        .navigationTitle(browsing.map { $0 == .web ? "Todas as Teias" : "Todas as Notas" }
+        .navigationTitle(browsing.map { $0 == .web ? "Todas as Teias" : "Todos os documentos e notas" }
                          ?? (model.currentFolder == nil ? "Got It!" : model.folderName(model.currentFolder)))
         .onChange(of: model.currentFolder) { _, _ in browsing = nil }
         // A deleted row (already faded) closes its gap smoothly instead of vanishing.
@@ -179,7 +179,7 @@ struct NotesSidebar: View {
                             titleVisibility: .visible, presenting: deleting) { folder in
             Button("Apagar “\(folder.name)”", role: .destructive) { Task { await model.deleteFolder(folder.id) } }
         } message: { folder in
-            Text("As notas, Teias e pastas de dentro vão para “\(model.folderName(folder.parentID))”. Nenhuma nota é apagada.")
+            Text("Os documentos, notas, Teias e pastas de dentro vão para “\(model.folderName(folder.parentID))”. Nada é apagado.")
         }
     }
 
@@ -278,7 +278,7 @@ struct NotesSidebar: View {
     private func allButton(_ kind: DocumentKind) -> some View {
         Button { browsing = kind } label: {
             HStack {
-                Text(kind == .web ? "Todas as Teias" : "Todas as Notas").font(.body.weight(.semibold)).foregroundStyle(.primary)
+                Text(kind == .web ? "Todas as Teias" : "Todos os documentos e notas").font(.body.weight(.semibold)).foregroundStyle(.primary)
                 Spacer(minLength: 8)
                 Image(systemName: "chevron.forward").font(.body.weight(.semibold)).foregroundStyle(Color.accentColor)
             }
@@ -345,7 +345,7 @@ struct NotesSidebar: View {
         .buttonStyle(.plain)
         .contextMenu {
             if summary.kind == .note {
-                Button("Criar Teia com esta nota", systemImage: "point.3.connected.trianglepath.dotted") {
+                Button("Criar Teia com este item", systemImage: "point.3.connected.trianglepath.dotted") {
                     Task { await model.createWeb(including: summary.id); preferredColumn = .detail }
                 }
             }

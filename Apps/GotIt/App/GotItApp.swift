@@ -97,10 +97,10 @@ final class AppModel {
         var id: String { rawValue }
         var title: String {
             switch self {
-            case .list: "Lista de notas"
-            case .newNote: "Nova nota"
-            case .newSimpleNote: "Nova nota simples"
-            case .lastNote: "Última nota aberta"
+            case .list: "Lista de documentos"
+            case .newNote: "Novo documento"
+            case .newSimpleNote: "Nova nota"
+            case .lastNote: "Último documento aberto"
             }
         }
     }
@@ -212,7 +212,7 @@ final class AppModel {
             document = loaded; selectedPageID = loaded.pages.first?.id
             UserDefaults.standard.set(id.uuidString, forKey: Self.lastDocumentKey)
         }
-        catch DocumentError.missingDocument { self.error = "Esta nota foi apagada para sempre." }
+        catch DocumentError.missingDocument { self.error = "Este documento foi apagado para sempre." }
         catch { self.error = String(describing: error) }
     }
 
@@ -390,7 +390,7 @@ final class AppModel {
     @discardableResult
     func apply(_ proposal: NoteProposals.Proposal, title: Bool, folder: Bool, tasks: [String], to documentID: UUID) async -> Bool {
         guard let current = document, current.id == documentID else {
-            error = "Abra a nota de novo para aplicar as propostas."; return false
+            error = "Abra o documento de novo para aplicar as propostas."; return false
         }
         if title, let name = proposal.title { enqueue([.rename(name)]) }
         if !tasks.isEmpty, !(await insertAssistantText(NoteProposals.taskText(tasks))) { return false }
@@ -636,7 +636,7 @@ final class AppModel {
         returnStack.removeAll()
         do {
             // A4 with Word's margins: the text area of a new Word document.
-            var note = CanvasDocument(title: "Nota \(summaries.filter { $0.kind == .note }.count + 1)", defaultStyle: .init(fontSize: 18))
+            var note = CanvasDocument(title: "Documento \(summaries.filter { $0.kind == .note }.count + 1)", defaultStyle: .init(fontSize: 18))
             note.canvas.margins = .word
             document = try await store.create(note)
             if let created = document { try await file(created) }
@@ -1145,7 +1145,7 @@ final class AppModel {
                   let audio = current.blocks.first(where: { $0.id == blockID }),
                   let page = current.pageID(for: blockID) else { return }
             if placement == .card, placeTranscriptCard(text, beside: audio, page: page, in: current) { return }
-            if placement == .card { self.error = "A transcrição é longa demais para um bloco: ela foi colocada no texto da nota." }
+            if placement == .card { self.error = "A transcrição é longa demais para um bloco: ela foi colocada no texto do documento." }
             let area = current.canvas.textArea, frame = audio.layout.frame
             let x = min(max(frame.x, area.x), area.x + area.width - 80)
             var box = CanvasBlock(layout: .init(mode: .absolute, frame: .init(x: x, y: frame.y + frame.height + 8, width: area.x + area.width - x, height: 44)),
@@ -1221,7 +1221,7 @@ final class AppModel {
         case note, page, topHalf, bottomHalf
         var id: Self { self }
         var title: String {
-            switch self { case .note: "Nota inteira"; case .page: "Só esta página"; case .topHalf: "Metade de cima"; case .bottomHalf: "Metade de baixo" }
+            switch self { case .note: "Documento inteiro"; case .page: "Só esta página"; case .topHalf: "Metade de cima"; case .bottomHalf: "Metade de baixo" }
         }
     }
 
@@ -1450,14 +1450,14 @@ final class AppModel {
                 strokes.append(.init(kind: "conector", page: index + 1, points: original.points.map { [rounded($0.x), rounded($0.y), 0] }))
             }
         }
-        guard !strokes.isEmpty else { throw DocumentError.invalid("Esta nota não tem traços desenhados.") }
+        guard !strokes.isEmpty else { throw DocumentError.invalid("Este documento não tem traços desenhados.") }
         var system = utsname(); uname(&system)
         let machine = withUnsafeBytes(of: &system.machine) { raw in String(decoding: raw.prefix { $0 != 0 }, as: UTF8.self) }
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
         let file = InkSampleFile(app: "Got It! \(version)", device: "\(machine), iOS \(UIDevice.current.systemVersion)", exportedAt: Date(), strokes: strokes)
         let encoder = JSONEncoder(); encoder.dateEncodingStrategy = .iso8601
         let name = document.title.components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }.joined(separator: "-")
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("GotIt-tracos-\(name.isEmpty ? "nota" : name).json")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("GotIt-tracos-\(name.isEmpty ? "documento" : name).json")
         try encoder.encode(file).write(to: url, options: .atomic)
         return url
     }
@@ -1523,9 +1523,9 @@ struct AppScreen: View {
                         Button { Task { await model.history(undo: false) } } label: { Image(systemName: "arrow.uturn.forward") }.disabled(model.isSaving)
                         Menu {
                             Button("Tamanho e opções do canvas") { showPage = true }
-                            if document.kind == .note { Button("Teia desta nota") { Task { await model.createWeb(including: document.id) } } }
+                            if document.kind == .note { Button("Teia deste documento") { Task { await model.createWeb(including: document.id) } } }
                             else {
-                                Menu("Adicionar nota à Teia") { ForEach(model.activeSummaries.filter { $0.kind == .note }) { summary in Button(summary.title) { model.addNote(summary) } } }
+                                Menu("Adicionar documento à Teia") { ForEach(model.activeSummaries.filter { $0.kind == .note }) { summary in Button(summary.title) { model.addNote(summary) } } }
                             }
                             if document.canvas.solveEquations { Button("Resolver equação digitada") { showEquation = true } }
                             Divider()
@@ -1554,12 +1554,12 @@ struct AppScreen: View {
                                     catch { model.error = "Não foi possível criar o PDF: \(error.localizedDescription)" }
                                 }
                             }
-                            Button("Exportar traços desta nota", systemImage: "scribble") {
+                            Button("Exportar traços deste documento", systemImage: "scribble") {
                                 do { sharing = ShareFile(url: try model.exportInk(of: document)) }
                                 catch let DocumentError.invalid(text) { model.error = text }
                                 catch { model.error = String(describing: error) }
                             }
-                            Button("Citada em…", systemImage: "link") { showBacklinks = true }.accessibilityIdentifier("backlinks")
+                            Button("Citado em…", systemImage: "link") { showBacklinks = true }.accessibilityIdentifier("backlinks")
                             Button("Medir desempenho do aparelho", systemImage: "speedometer") { showDiagnostics = true }
                         } label: { Image(systemName: "ellipsis.circle") }.accessibilityIdentifier("documentOptions")
                     }
@@ -1569,7 +1569,7 @@ struct AppScreen: View {
                 .sheet(isPresented: $showBacklinks) { BacklinksView(model: model, documentID: document.id) }
                 .sheet(item: $sharing) { file in ActivitySheet(url: file.url) }
                 .alert("Salvar no arquivo do Word", isPresented: Binding(get: { wordQuestion != nil }, set: { if !$0 { wordQuestion = nil } })) {
-                    if wordQuestion?.hasPrefix("O arquivo do Word desta nota não foi encontrado") == true {
+                    if wordQuestion?.hasPrefix("O arquivo do Word deste documento não foi encontrado") == true {
                         Button("OK", role: .cancel) { wordQuestion = nil }
                     } else {
                         Button("Salvar") { wordQuestion = nil; model.saveWord(document) }
@@ -1586,7 +1586,7 @@ struct AppScreen: View {
                     Button("Resolver") { solveEquation(document) }
                     Button("Cancelar", role: .cancel) { }
                 } message: { Text("Nesta demonstração, digite ou corrija a expressão. O reconhecimento de equações manuscritas ainda não está conectado.") }
-            } else { ContentUnavailableView("Got It!", systemImage: "note.text", description: Text("Crie ou selecione uma nota.")) }
+            } else { ContentUnavailableView("Got It!", systemImage: "note.text", description: Text("Crie ou selecione um documento ou uma nota.")) }
         }
         .sheet(isPresented: $showTrash) { TrashView(model: model) }
         // The assistant, from every screen. In a note with the pen it is drawn by the editor,
@@ -1634,7 +1634,7 @@ struct TrashView: View {
             List {
                 if model.trashedSummaries.isEmpty {
                     ContentUnavailableView("Lixeira vazia", systemImage: "trash",
-                        description: Text("Notas e Teias apagadas ficam aqui até você restaurá-las ou apagá-las para sempre."))
+                        description: Text("Documentos, notas e Teias apagados ficam aqui até você restaurá-los ou apagá-los para sempre."))
                 }
                 ForEach(model.trashedSummaries) { summary in
                     HStack(spacing: 12) {

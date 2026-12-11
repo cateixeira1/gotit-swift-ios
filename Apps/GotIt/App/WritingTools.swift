@@ -50,7 +50,7 @@ extension AppModel {
             .components(separatedBy: CharacterSet(charactersIn: "/\\:?%*|\"<>")).joined(separator: "-")
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("PDF-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let url = folder.appendingPathComponent((name.isEmpty ? "Nota" : name) + ".pdf")
+        let url = folder.appendingPathComponent((name.isEmpty ? "Documento" : name) + ".pdf")
         try data.write(to: url, options: .atomic)
         return url
     }
@@ -292,7 +292,7 @@ struct ABNTCitationSheet: View {
                     }
                 }
                 if !known.isEmpty {
-                    Section("Fontes já citadas nesta nota") {
+                    Section("Fontes já citadas neste documento") {
                         ForEach(Array(known.enumerated()), id: \.offset) { _, item in
                             Button {
                                 source = item; authors = item.authors.joined(separator: "; ")

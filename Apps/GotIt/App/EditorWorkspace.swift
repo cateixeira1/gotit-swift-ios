@@ -177,7 +177,7 @@ struct EditorWorkspace: View {
         .confirmationDialog("Onde colocar a transcrição?", isPresented: Binding(get: { transcribing != nil }, set: { if !$0 { transcribing = nil } }),
                             titleVisibility: .visible, presenting: transcribing) { id in
             Button("Bloco próprio ao lado do áudio") { Task { await model.transcribe(id, placement: .card) } }
-            Button("Texto na nota, abaixo do áudio") { Task { await model.transcribe(id, placement: .text) } }
+            Button("Texto no documento, abaixo do áudio") { Task { await model.transcribe(id, placement: .text) } }
         }
         .sheet(item: $linking) { request in
             NotePicker(model: model, excluding: document.id) { summary in request.answer(summary.id, summary.title) }
@@ -189,7 +189,7 @@ struct EditorWorkspace: View {
             }
         } message: { id in
             let size = document.blocks.first { $0.id == id }?.content.assetHash.map(model.assetBytes) ?? 0
-            Text("Ocupa \(VideoReduction.megabytes(size)). Uma cópia menor substitui o vídeo nesta nota, com alguma perda de qualidade; desfazer traz o original de volta.")
+            Text("Ocupa \(VideoReduction.megabytes(size)). Uma cópia menor substitui o vídeo neste documento, com alguma perda de qualidade; desfazer traz o original de volta.")
         }
         .overlay(alignment: .top) {
             if model.reducingVideos > 0 {
@@ -374,7 +374,7 @@ struct EditorWorkspace: View {
                     formatButton("Limpar formatação", "eraser", .clearFormatting, on: false)
                     gap
                     formatButton("Inserir link", "link", .link, on: false)
-                    formatButton("Ligar a outra nota", "link.badge.plus", .linkNote, on: false)
+                    formatButton("Ligar a outro documento", "link.badge.plus", .linkNote, on: false)
                     formatButton("Localizar e substituir", "magnifyingglass", .find, on: false)
                     Button { beginCitation() } label: { barIcon("quote.opening") }
                         .accessibilityLabel("Citação ABNT").accessibilityIdentifier("abntButton")
@@ -478,7 +478,7 @@ struct EditorWorkspace: View {
         session.perform(.finish)
         guard let story = model.mainStory(of: document), let text = model.storyText(story),
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            model.error = "Esta nota ainda não tem texto para revisar."
+            model.error = "Este documento ainda não tem texto para revisar."
             return
         }
         guard model.assistant.install == .installed else {

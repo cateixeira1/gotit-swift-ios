@@ -1326,7 +1326,7 @@ public final class CanvasViewController: UIViewController, UIScrollViewDelegate,
         // On a link to another note: "Abrir" first (links cannot be tapped open while editing).
         guard let target = linkedNote(in: textView, at: range) else { return nil }
         let title = configuration.note(target)?.title
-        let open = UIAction(title: title.map { "Abrir “\($0)”" } ?? "Abrir nota", image: UIImage(systemName: "arrow.up.right.square")) { [weak self] _ in
+        let open = UIAction(title: title.map { "Abrir “\($0)”" } ?? "Abrir documento", image: UIImage(systemName: "arrow.up.right.square")) { [weak self] _ in
             self?.configuration.onOpenNote(target)
         }
         return UIMenu(children: [open] + suggestedActions)
@@ -1477,7 +1477,7 @@ public final class CanvasViewController: UIViewController, UIScrollViewDelegate,
             UIAction(title: "Espaçamento entre linhas: +2 pt") { [weak self, weak text] _ in if let text { self?.paragraph(text) { $0.lineSpacing += 2 } } },
             UIAction(title: "Espaçamento padrão") { [weak self, weak text] _ in if let text { self?.paragraph(text) { $0.lineSpacing = 0; $0.paragraphSpacing = 0 } } },
             UIAction(title: "Inserir link") { [weak self, weak text] _ in if let text { self?.insertLink(text) } },
-            UIAction(title: "Ligar a outra nota…", image: UIImage(systemName: "link")) { [weak self, weak text] _ in if let text { self?.linkNote(text) } },
+            UIAction(title: "Ligar a outro documento…", image: UIImage(systemName: "link")) { [weak self, weak text] _ in if let text { self?.linkNote(text) } },
             UIAction(title: "Localizar e substituir") { [weak text] _ in text?.findInteraction?.presentFindNavigator(showingReplace: true) }
         ])
     }
@@ -2495,7 +2495,7 @@ private extension ShapeKind {
 
 private extension TextWrapMode {
     static var allMenuCases: [TextWrapMode] { [.inherit, .bounds, .contour, .topAndBottom, .none] }
-    var title: String { switch self { case .inherit: "Padrão da nota"; case .bounds: "Retangular"; case .contour: "Contorno"; case .topAndBottom: "Acima e abaixo"; case .none: "Sobrepor" } }
+    var title: String { switch self { case .inherit: "Padrão do documento"; case .bounds: "Retangular"; case .contour: "Contorno"; case .topAndBottom: "Acima e abaixo"; case .none: "Sobrepor" } }
 }
 
 /// The bar above the keyboard: formatting buttons in a row that scrolls sideways (a finger drag

@@ -75,7 +75,7 @@ extension AppModel {
             await open(note.id)
             WordLinks.link(note.id, to: url, losses: content.losses.sorted().map(\.text))
             if !content.losses.isEmpty {
-                error = "“\(note.title)” foi aberto como nota. O que o Got It! não tem ficou de fora ou mudou:\n"
+                error = "“\(note.title)” foi aberto como documento. O que o Got It! não tem ficou de fora ou mudou:\n"
                     + content.losses.sorted().map { "• " + $0.text }.joined(separator: "\n")
             }
         } catch DocxError.notDocx(let reason) { error = reason }
@@ -110,7 +110,7 @@ extension AppModel {
             .components(separatedBy: CharacterSet(charactersIn: "/\\:?%*|\"<>")).joined(separator: "-")
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("Word-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let url = folder.appendingPathComponent((name.isEmpty ? "Nota" : name) + ".docx")
+        let url = folder.appendingPathComponent((name.isEmpty ? "Documento" : name) + ".docx")
         try data.write(to: url, options: .atomic)
         return url
     }
@@ -124,12 +124,12 @@ extension AppModel {
     /// nothing needs confirming (it was saved there before and nobody changed the file since).
     func wordSaveQuestion(for document: CanvasDocument) -> String? {
         guard let entry = WordLinks.entry(document.id), let url = WordLinks.resolve(entry) else {
-            return "O arquivo do Word desta nota não foi encontrado. Use Exportar como Word (.docx)."
+            return "O arquivo do Word deste documento não foi encontrado. Use Exportar como Word (.docx)."
         }
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         if !entry.savedOnce {
-            var text = "A nota vai substituir o conteúdo de “\(url.lastPathComponent)”.\n\nAntes, guardo uma cópia do arquivo como "
+            var text = "O documento vai substituir o conteúdo de “\(url.lastPathComponent)”.\n\nAntes, guardo uma cópia do arquivo como "
                 + "“\(url.deletingPathExtension().lastPathComponent) (original).docx” em Arquivos › No meu iPhone › Got It! › Originais do Word."
             if !entry.losses.isEmpty {
                 text += "\n\nO arquivo tinha coisas que o Got It! não traz do Word e que não vão voltar:\n"
@@ -138,7 +138,7 @@ extension AppModel {
             return text
         }
         if WordLinks.stamp(of: url) != entry.stamp {
-            return "“\(url.lastPathComponent)” foi mudado fora do Got It! depois que a nota foi salva nele. Substituir mesmo assim?"
+            return "“\(url.lastPathComponent)” foi mudado fora do Got It! depois que o documento foi salvo nele. Substituir mesmo assim?"
         }
         return nil
     }
@@ -147,7 +147,7 @@ extension AppModel {
     /// was is copied to the app's "Originais do Word" folder first; nothing is written without it.
     func saveWord(_ document: CanvasDocument) {
         guard let entry = WordLinks.entry(document.id), let url = WordLinks.resolve(entry), url.pathExtension.lowercased() == "docx" else {
-            error = "O arquivo do Word desta nota não foi encontrado. Use Exportar como Word (.docx)."
+            error = "O arquivo do Word deste documento não foi encontrado. Use Exportar como Word (.docx)."
             return
         }
         let scoped = url.startAccessingSecurityScopedResource()

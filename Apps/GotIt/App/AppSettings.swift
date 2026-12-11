@@ -26,7 +26,7 @@ struct AppSettingsView: View {
                     }
                     .pickerStyle(.navigationLink)
                     .accessibilityIdentifier("defaultFont")
-                    Text("O texto sem fonte escolhida aparece nesta fonte, nas notas novas e nas que já existem. Texto em que você escolheu uma fonte fica como está.")
+                    Text("O texto sem fonte escolhida aparece nesta fonte, nos documentos novos e nos que já existem. Texto em que você escolheu uma fonte fica como está.")
                         .font(.footnote).foregroundStyle(.secondary)
                 } header: { Text("Texto") }
                 .onChange(of: fontName) { _, name in
@@ -88,7 +88,7 @@ struct AssistantSettings: View {
                     Button("Apagar o modelo (\(assistant.sizeText))", role: .destructive) { confirmRemoval = true }
                         .accessibilityIdentifier("removeAssistantModel")
                 } footer: {
-                    Text("As notas não são afetadas; para voltar a usar, o modelo é baixado de novo.")
+                    Text("Os documentos não são afetados; para voltar a usar, o modelo é baixado de novo.")
                 }
             }
         }

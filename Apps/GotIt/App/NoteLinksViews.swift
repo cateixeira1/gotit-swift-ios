@@ -27,8 +27,8 @@ struct NotePicker: View {
                 }.accessibilityIdentifier("pick-\(summary.title)")
             }
             .overlay { if choices.isEmpty { ContentUnavailableView.search(text: query) } }
-            .searchable(text: $query, prompt: "Título da nota")
-            .navigationTitle("Ligar a uma nota").navigationBarTitleDisplayMode(.inline)
+            .searchable(text: $query, prompt: "Título do documento")
+            .navigationTitle("Ligar a um documento").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancelar") { dismiss() } } }
         }
     }
@@ -46,8 +46,8 @@ struct BacklinksView: View {
             List {
                 if let sources {
                     if sources.isEmpty {
-                        ContentUnavailableView("Nenhuma nota cita esta", systemImage: "link",
-                                               description: Text("Use “Ligar a outra nota…” no menu do texto de outra nota, ou ponha esta nota numa Teia."))
+                        ContentUnavailableView("Nenhum documento cita este", systemImage: "link",
+                                               description: Text("Use “Ligar a outro documento…” no menu do texto de outro documento, ou ponha este documento numa Teia."))
                     }
                     ForEach(sources) { summary in
                         Button {
@@ -59,7 +59,7 @@ struct BacklinksView: View {
                     }
                 } else { ProgressView() }
             }
-            .navigationTitle("Citada em").navigationBarTitleDisplayMode(.inline)
+            .navigationTitle("Citado em").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("OK") { dismiss() } } }
             .task { sources = await model.backlinks(to: documentID) }
         }

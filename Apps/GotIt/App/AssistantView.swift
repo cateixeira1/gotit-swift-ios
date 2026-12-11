@@ -47,7 +47,7 @@ struct AssistantChat: View {
             ScrollView {
                 LazyVStack(spacing: 12) {
                     if assistant.messages.isEmpty {
-                        Text(note == nil ? "Pergunte algo sobre as suas notas." : "Pergunte algo sobre as suas notas, ou escolha uma sugestão abaixo.")
+                        Text(note == nil ? "Pergunte algo sobre os seus documentos." : "Pergunte algo sobre os seus documentos, ou escolha uma sugestão abaixo.")
                             .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center).padding(.top, 24)
                     }
                     ForEach(assistant.messages) { message in bubble(message).id(message.id) }
@@ -96,7 +96,7 @@ struct AssistantChat: View {
             Label(failure, systemImage: "exclamationmark.triangle").foregroundStyle(.secondary).font(.subheadline)
         }
         if message.noteWasCut {
-            Text("A nota é longa: li só o começo (cerca de \(AssistantPrompts.noteLimit / 1000) mil caracteres).")
+            Text("O documento é longo: li só o começo (cerca de \(AssistantPrompts.noteLimit / 1000) mil caracteres).")
                 .font(.footnote).foregroundStyle(.secondary)
         }
         let done = !message.text.isEmpty && !(assistant.isWorking && message.id == assistant.last?.id)
@@ -127,7 +127,7 @@ struct AssistantChat: View {
                 if let target = message.documentID, target == model.document?.id {
                     Button {
                         Task { if await model.insertAssistantText(withSources(message)) { dismiss() } }
-                    } label: { Label("Inserir na nota", systemImage: "text.insert") }
+                    } label: { Label("Inserir no documento", systemImage: "text.insert") }
                 }
             }
             .font(.footnote).buttonStyle(.borderless)
@@ -176,8 +176,8 @@ struct AssistantChat: View {
                         .background(Color(uiColor: .secondarySystemBackground), in: Circle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Escolher as notas onde procurar")
-                TextField("Perguntar às notas", text: $question, axis: .vertical)
+                .accessibilityLabel("Escolher os documentos onde procurar")
+                TextField("Perguntar aos documentos", text: $question, axis: .vertical)
                     .lineLimit(1...5)
                     .focused($typing)
                     .submitLabel(.send)
@@ -253,11 +253,11 @@ struct NoteScopePicker: View {
                         }
                     }
                 } footer: {
-                    Text("Sem nenhuma escolhida, o assistente procura em todas as notas.")
+                    Text("Sem nenhuma escolhida, o assistente procura em todos os documentos.")
                 }
             }
-            .searchable(text: $filter, prompt: "Filtrar notas")
-            .navigationTitle(scope.isEmpty ? "Procurar em…" : "\(scope.count) nota(s)")
+            .searchable(text: $filter, prompt: "Filtrar documentos")
+            .navigationTitle(scope.isEmpty ? "Procurar em…" : "\(scope.count) documento(s)")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Todas") { scope = [] }.disabled(scope.isEmpty) }
@@ -273,8 +273,8 @@ struct AssistantModelSetup: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Resume notas, cria perguntas para revisar e responde perguntas a partir das suas notas, indicando de onde tirou cada informação.")
-            Text("Usa o Gemma 4 E2B, do Google (licença Apache 2.0), baixado uma vez (\(assistant.sizeText)). Depois roda no próprio aparelho, sem internet; nada das suas notas sai dele.")
+            Text("Resume documentos, cria perguntas para revisar e responde perguntas a partir dos seus documentos, indicando de onde tirou cada informação.")
+            Text("Usa o Gemma 4 E2B, do Google (licença Apache 2.0), baixado uma vez (\(assistant.sizeText)). Depois roda no próprio aparelho, sem internet; nada dos seus documentos sai dele.")
                 .foregroundStyle(.secondary).font(.subheadline)
             switch assistant.install {
             case .downloading(let fraction):
@@ -342,7 +342,7 @@ struct ProposalCard: View {
             if let title = proposal.title { choice("Título: \(title)", isOn: $useTitle) }
             if let folder = proposal.folder { choice("Mover para a pasta \(folder)", isOn: $useFolder) }
             if !proposal.tasks.isEmpty {
-                Text("Pendências (inseridas na nota)").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                Text("Pendências (inseridas no documento)").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                 ForEach(proposal.tasks, id: \.self) { task in
                     choice(task, isOn: Binding(get: { tasks.contains(task) }, set: { on in
                         var set = tasks; if on { set.insert(task) } else { set.remove(task) }; chosenTasks = set
@@ -359,7 +359,7 @@ struct ProposalCard: View {
                     .buttonStyle(.borderedProminent).disabled(nothingChosen)
                     .accessibilityIdentifier("applyProposal")
             } else {
-                Text("Abra a nota para aplicar.").font(.footnote).foregroundStyle(.secondary)
+                Text("Abra o documento para aplicar.").font(.footnote).foregroundStyle(.secondary)
             }
         }
         .disabled(applied)

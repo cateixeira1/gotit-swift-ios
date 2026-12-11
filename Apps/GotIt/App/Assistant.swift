@@ -200,8 +200,8 @@ final class Assistant {
         var id: String { rawValue }
         var title: String {
             switch self {
-            case .summary: "Resumir esta nota"
-            case .organize: "Organizar esta nota"
+            case .summary: "Resumir este documento"
+            case .organize: "Organizar este documento"
             case .questions: "Perguntas para revisar"
             }
         }
@@ -324,7 +324,7 @@ final class Assistant {
         messages.append(AssistantMessage(role: .user, text: action.title))
         let note = AssistantPrompts.noteText(document)
         guard !note.text.isEmpty else {
-            messages.append(AssistantMessage(role: .assistant, text: "", failure: "Esta nota ainda não tem texto para o assistente ler."))
+            messages.append(AssistantMessage(role: .assistant, text: "", failure: "Este documento ainda não tem texto para o assistente ler."))
             return
         }
         var answer = AssistantMessage(role: .assistant, text: "")
@@ -338,19 +338,19 @@ final class Assistant {
         }
         if action == .organize {
             let prompt = NoteProposals.prompt(title: document.title, text: note.text, truncated: note.truncated, folders: folders)
-            answer.proposes = true; answer.status = "Lendo a nota…"
+            answer.proposes = true; answer.status = "Lendo o documento…"
             let title = document.title, text = note.text
             start(answer, maxTokens: 260, finish: { message in
                 let proposal = NoteProposals.parse(message.text, note: text, currentTitle: title, currentFolder: folder, folders: folders)
                 message.proposal = proposal
-                if proposal.isEmpty { message.failure = "Não encontrei nada para propor nesta nota (título, pasta ou tarefas)." }
+                if proposal.isEmpty { message.failure = "Não encontrei nada para propor neste documento (título, pasta ou tarefas)." }
             }) { (prompt, []) }
             return
         }
         // A summary is shorter than its note: a short note is not summarized at all.
         let plan = AssistantPrompts.SummaryPlan(noteWords: AssistantPrompts.wordCount(note.text))
         guard plan.worthSummarizing else {
-            answer.failure = "Esta nota é curta (\(plan.noteWords) palavras): um resumo ficaria do tamanho dela."
+            answer.failure = "Este documento é curto (\(plan.noteWords) palavras): um resumo ficaria do tamanho dele."
             messages.append(answer)
             return
         }
@@ -364,7 +364,7 @@ final class Assistant {
         let text = question.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !isWorking, !text.isEmpty else { return }
         messages.append(AssistantMessage(role: .user, text: text))
-        start(AssistantMessage(role: .assistant, text: "", status: "Procurando nas notas…")) {
+        start(AssistantMessage(role: .assistant, text: "", status: "Procurando nos documentos…")) {
             let sources = await find()
             return sources.isEmpty ? nil : (AssistantPrompts.question(text, sources: sources), sources)
         }
@@ -464,7 +464,7 @@ final class Assistant {
                 self.isWorking = false
                 self.update(id) {
                     $0.status = nil
-                    $0.failure = "Não encontrei trechos das notas sobre isso. Ligue a busca por significado em Ajustes, ou toque em + e escolha as notas onde procurar."
+                    $0.failure = "Não encontrei trechos dos documentos sobre isso. Ligue a busca por significado em Ajustes, ou toque em + e escolha os documentos onde procurar."
                 }
                 return
             }

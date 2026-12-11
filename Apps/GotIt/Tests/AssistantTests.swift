@@ -50,7 +50,7 @@ final class AssistantTests: XCTestCase {
         assistant.run(.summary, on: note)
         try await finished(assistant)
         XCTAssertEqual(assistant.messages.map(\.role), [.user, .assistant])
-        XCTAssertEqual(assistant.messages.first?.text, "Resumir esta nota")
+        XCTAssertEqual(assistant.messages.first?.text, "Resumir este documento")
         XCTAssertEqual(assistant.last?.text, "Vence em **março** [2].")
         XCTAssertEqual(assistant.last?.documentID, note.id)
         var prompts = await generator.prompts
@@ -59,7 +59,7 @@ final class AssistantTests: XCTestCase {
         let first = AssistantPrompts.Source(documentID: UUID(), blockID: UUID(), title: "Bolo", text: "Receita de bolo.")
         let second = AssistantPrompts.Source(documentID: note.id, blockID: note.blocks[0].id, title: "Apartamento", text: "O contrato vence em março.")
         assistant.ask("Quando vence o contrato?") { return [first, second] }
-        XCTAssertEqual(assistant.last?.status, "Procurando nas notas…")
+        XCTAssertEqual(assistant.last?.status, "Procurando nos documentos…")
         try await finished(assistant)
         prompts = await generator.prompts
         XCTAssertTrue(prompts.last?.contains("[2] Nota: Apartamento") == true)

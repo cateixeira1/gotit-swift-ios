@@ -73,6 +73,7 @@ extension AppModel {
             try await file(note)
             try await refresh()
             await open(note.id)
+            WordLinks.link(note.id, to: url, losses: content.losses.sorted().map(\.text))
             if !content.losses.isEmpty {
                 error = "“\(note.title)” foi aberto como nota. O que o Got It! não tem ficou de fora ou mudou:\n"
                     + content.losses.sorted().map { "• " + $0.text }.joined(separator: "\n")
@@ -112,5 +113,141 @@ extension AppModel {
         let url = folder.appendingPathComponent((name.isEmpty ? "Nota" : name) + ".docx")
         try data.write(to: url, options: .atomic)
         return url
+    }
+
+    // MARK: Saving back into the Word document (chosen by Caio, 11/12/2026: yes, with a backup)
+
+    /// Whether the note came from a Word document it can be saved back into.
+    func isLinkedToWord(_ id: UUID) -> Bool { WordLinks.entry(id) != nil }
+
+    /// What the person must confirm before the note replaces the Word document, or nil when
+    /// nothing needs confirming (it was saved there before and nobody changed the file since).
+    func wordSaveQuestion(for document: CanvasDocument) -> String? {
+        guard let entry = WordLinks.entry(document.id), let url = WordLinks.resolve(entry) else {
+            return "O arquivo do Word desta nota não foi encontrado. Use Exportar como Word (.docx)."
+        }
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        if !entry.savedOnce {
+            var text = "A nota vai substituir o conteúdo de “\(url.lastPathComponent)”.\n\nAntes, guardo uma cópia do arquivo como "
+                + "“\(url.deletingPathExtension().lastPathComponent) (original).docx” em Arquivos › No meu iPhone › Got It! › Originais do Word."
+            if !entry.losses.isEmpty {
+                text += "\n\nO arquivo tinha coisas que o Got It! não traz do Word e que não vão voltar:\n"
+                    + entry.losses.map { "• " + $0 }.joined(separator: "\n")
+            }
+            return text
+        }
+        if WordLinks.stamp(of: url) != entry.stamp {
+            return "“\(url.lastPathComponent)” foi mudado fora do Got It! depois que a nota foi salva nele. Substituir mesmo assim?"
+        }
+        return nil
+    }
+
+    /// Writes the note into the Word document it came from. The first time, the document as it
+    /// was is copied to the app's "Originais do Word" folder first; nothing is written without it.
+    func saveWord(_ document: CanvasDocument) {
+        guard let entry = WordLinks.entry(document.id), let url = WordLinks.resolve(entry), url.pathExtension.lowercased() == "docx" else {
+            error = "O arquivo do Word desta nota não foi encontrado. Use Exportar como Word (.docx)."
+            return
+        }
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        do {
+            if !entry.savedOnce, FileManager.default.fileExists(atPath: url.path) {
+                try WordLinks.keepOriginal(of: url)
+            }
+            let made = try exportWord(of: document)
+            defer { try? FileManager.default.removeItem(at: made.deletingLastPathComponent()) }
+            let data = try Data(contentsOf: made)
+            var failure: Error?
+            var coordination: NSError?
+            NSFileCoordinator().coordinate(writingItemAt: url, options: .forReplacing, error: &coordination) { target in
+                do { try data.write(to: target, options: .atomic) } catch { failure = error }
+            }
+            if let problem = failure ?? coordination { throw problem }
+            WordLinks.saved(document.id, stamp: WordLinks.stamp(of: url))
+        } catch {
+            self.error = "Não foi possível salvar no arquivo do Word: \(error.localizedDescription)"
+        }
+    }
+}
+
+/// Which notes came from which Word document. Kept by the app, outside the notes: a note that
+/// comes back from elsewhere never brings a place to write to (audit finding GW-6 on Windows).
+enum WordLinks {
+    struct Entry: Codable, Equatable {
+        var bookmark: Data
+        var savedOnce = false
+        var stamp: Stamp?
+        var losses: [String] = []
+    }
+    struct Stamp: Codable, Equatable { var size: Int; var modified: Double }
+
+    static var file: URL? {
+        try? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+            .appendingPathComponent("WordLinks.json")
+    }
+
+    static func all() -> [UUID: Entry] {
+        guard let file, let data = try? Data(contentsOf: file) else { return [:] }
+        return (try? JSONDecoder().decode([UUID: Entry].self, from: data)) ?? [:]
+    }
+
+    static func store(_ links: [UUID: Entry]) {
+        guard let file, let data = try? JSONEncoder().encode(links) else { return }
+        try? data.write(to: file, options: [.atomic, .completeFileProtectionUnlessOpen])
+    }
+
+    static func entry(_ id: UUID) -> Entry? { all()[id] }
+
+    static func link(_ id: UUID, to url: URL, losses: [String]) {
+        guard url.pathExtension.lowercased() == "docx", let bookmark = try? url.bookmarkData() else { return }
+        var links = all()
+        links[id] = Entry(bookmark: bookmark, stamp: stamp(of: url), losses: losses)
+        store(links)
+    }
+
+    static func saved(_ id: UUID, stamp: Stamp?) {
+        var links = all()
+        links[id]?.savedOnce = true
+        links[id]?.stamp = stamp
+        store(links)
+    }
+
+    static func resolve(_ entry: Entry) -> URL? {
+        var stale = false
+        return try? URL(resolvingBookmarkData: entry.bookmark, bookmarkDataIsStale: &stale)
+    }
+
+    static func stamp(of url: URL) -> Stamp? {
+        guard let values = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey]),
+              let size = values.fileSize, let date = values.contentModificationDate else { return nil }
+        return Stamp(size: size, modified: date.timeIntervalSince1970.rounded())
+    }
+
+    /// "Arquivos › No meu iPhone › Got It! › Originais do Word" (the app's Documents folder).
+    static var originals: URL? {
+        try? FileManager.default.url(for: .documentDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+            .appendingPathComponent("Originais do Word", isDirectory: true)
+    }
+
+    /// Copies the document to "Originais do Word" as "name (original).docx", never over an older copy.
+    @discardableResult
+    static func keepOriginal(of url: URL) throws -> URL {
+        guard let folder = originals else { throw CocoaError(.fileWriteUnknown) }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let stem = url.deletingPathExtension().lastPathComponent
+        var copy = folder.appendingPathComponent("\(stem) (original).docx")
+        var n = 2
+        while FileManager.default.fileExists(atPath: copy.path) {
+            copy = folder.appendingPathComponent("\(stem) (original \(n)).docx"); n += 1
+        }
+        var failure: Error?
+        var coordination: NSError?
+        NSFileCoordinator().coordinate(readingItemAt: url, options: .withoutChanges, error: &coordination) { source in
+            do { try FileManager.default.copyItem(at: source, to: copy) } catch { failure = error }
+        }
+        if let problem = failure ?? coordination { throw problem }
+        return copy
     }
 }

@@ -27,6 +27,9 @@ targets:
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_KEY_NSMicrophoneUsageDescription: "O Got It! usa o microfone para gravar áudios nas suas notas."
         INFOPLIST_KEY_NSSpeechRecognitionUsageDescription: "O Got It! transcreve no próprio aparelho os áudios das suas notas."
+        # Arquivos › No meu iPhone › Got It!: only "Originais do Word" lives there (the notes are in Application Support).
+        INFOPLIST_KEY_UIFileSharingEnabled: YES
+        INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace: YES
         PRODUCT_BUNDLE_IDENTIFIER: com.gotit.prototype.demo
     dependencies:
       - package: GotIt

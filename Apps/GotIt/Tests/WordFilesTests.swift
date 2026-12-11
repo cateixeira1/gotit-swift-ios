@@ -3,6 +3,7 @@ import GotItDomain
 import GotItCanvas
 import GotItDocx
 @testable import GotItCanvasUI
+@testable import GotItApp
 
 /// Word documents become notes whose tables and pictures sit where their place in the text falls,
 /// and notes become Word documents with the tables back in the text at the same place.
@@ -95,5 +96,38 @@ final class WordFilesTests: XCTestCase {
         let fragments = document.textFlowFragments(story: story.id)
         XCTAssertEqual(fragments.count, 2)
         if case .text(let second) = fragments.last?.content { XCTAssertEqual(second.plainText, "Segunda página\n") }
+    }
+
+    /// Saving back: the link lives in the app (not in the note), and the first save keeps the
+    /// original as "name (original).docx" without ever writing over an older copy.
+    func testWordLinkAndOriginalCopy() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("WordLink-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("Contrato \(UUID().uuidString.prefix(6)).docx")
+        try Data("original".utf8).write(to: url)
+        let id = UUID()
+        let saved = WordLinks.all()
+        defer { WordLinks.store(saved) }
+        WordLinks.link(id, to: url, losses: ["comentários"])
+        let entry = try XCTUnwrap(WordLinks.entry(id))
+        XCTAssertFalse(entry.savedOnce)
+        XCTAssertEqual(entry.losses, ["comentários"])
+        XCTAssertEqual(WordLinks.resolve(entry)?.standardizedFileURL.path, url.standardizedFileURL.path)
+        XCTAssertEqual(WordLinks.stamp(of: url), entry.stamp)
+        let first = try WordLinks.keepOriginal(of: url)
+        let second = try WordLinks.keepOriginal(of: url)
+        defer { try? FileManager.default.removeItem(at: first); try? FileManager.default.removeItem(at: second) }
+        XCTAssertEqual(first.lastPathComponent, url.deletingPathExtension().lastPathComponent + " (original).docx")
+        XCTAssertEqual(second.lastPathComponent, url.deletingPathExtension().lastPathComponent + " (original 2).docx")
+        XCTAssertEqual(try Data(contentsOf: first), Data("original".utf8))
+        WordLinks.saved(id, stamp: nil)
+        XCTAssertTrue(try XCTUnwrap(WordLinks.entry(id)).savedOnce)
+        // A file that is not .docx is never linked.
+        let other = folder.appendingPathComponent("x.txt")
+        try Data().write(to: other)
+        let otherID = UUID()
+        WordLinks.link(otherID, to: other, losses: [])
+        XCTAssertNil(WordLinks.entry(otherID))
     }
 }

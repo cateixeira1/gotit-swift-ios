@@ -1484,6 +1484,7 @@ struct AppScreen: View {
     @State private var showEquation = false
     @State private var showDiagnostics = false
     @State private var sharing: ShareFile?
+    @State private var wordQuestion: String?
     @State private var showTrash = false
     @State private var showBacklinks = false
     @State private var showAssistant = false
@@ -1533,6 +1534,12 @@ struct AppScreen: View {
                                     do { sharing = ShareFile(url: try model.exportPDF(of: document)) }
                                     catch { model.error = "Não foi possível criar o PDF: \(error.localizedDescription)" }
                                 }.accessibilityIdentifier("exportPDF")
+                                if model.isLinkedToWord(document.id) {
+                                    Button("Salvar no arquivo do Word", systemImage: "square.and.arrow.down") {
+                                        if let question = model.wordSaveQuestion(for: document) { wordQuestion = question }
+                                        else { model.saveWord(document) }
+                                    }.accessibilityIdentifier("saveWord")
+                                }
                                 Button("Exportar como Word (.docx)", systemImage: "doc.text") {
                                     do { sharing = ShareFile(url: try model.exportWord(of: document)) }
                                     catch { model.error = "Não foi possível criar o documento do Word: \(error.localizedDescription)" }
@@ -1561,6 +1568,19 @@ struct AppScreen: View {
                 .sheet(isPresented: $showDiagnostics) { DiagnosticsView(assistant: model.assistant.install == .installed ? model.assistant : nil) }
                 .sheet(isPresented: $showBacklinks) { BacklinksView(model: model, documentID: document.id) }
                 .sheet(item: $sharing) { file in ActivitySheet(url: file.url) }
+                .alert("Salvar no arquivo do Word", isPresented: Binding(get: { wordQuestion != nil }, set: { if !$0 { wordQuestion = nil } })) {
+                    if wordQuestion?.hasPrefix("O arquivo do Word desta nota não foi encontrado") == true {
+                        Button("OK", role: .cancel) { wordQuestion = nil }
+                    } else {
+                        Button("Salvar") { wordQuestion = nil; model.saveWord(document) }
+                        Button("Exportar como…") {
+                            wordQuestion = nil
+                            do { sharing = ShareFile(url: try model.exportWord(of: document)) }
+                            catch { model.error = "Não foi possível criar o documento do Word: \(error.localizedDescription)" }
+                        }
+                        Button("Cancelar", role: .cancel) { wordQuestion = nil }
+                    }
+                } message: { Text(wordQuestion ?? "") }
                 .alert("Equação de uma incógnita", isPresented: $showEquation) {
                     TextField("Ex.: x² - 5x + 6 = 0", text: $equation)
                     Button("Resolver") { solveEquation(document) }

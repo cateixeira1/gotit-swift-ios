@@ -7,11 +7,23 @@ struct PageSetupView: View {
     enum Focus: Hashable, Identifiable { case bands, numbers; var id: Self { self } }
     @Bindable var model: AppModel
     @State var settings: CanvasSettings
+    /// The settings as the sheet opened (to know whether a strip was the default one).
+    private let settingsAtOpen: CanvasSettings
     let focus: Focus
     @Environment(\.dismiss) private var dismiss
     @State private var assets: [Asset] = []
     @State private var picking: Band?
-    private enum Band { case header, footer }
+    @State private var browsing: Band?
+    /// "Usar em todo documento novo", per strip: on when the note's strip is the default one.
+    @State private var makeDefault: [Band: Bool] = [:]
+    private enum Band: Identifiable { case header, footer; var id: Self { self } }
+
+    init(model: AppModel, settings: CanvasSettings, focus: Focus) {
+        self._model = Bindable(model)
+        self._settings = State(initialValue: settings)
+        self.settingsAtOpen = settings
+        self.focus = focus
+    }
 
     var body: some View {
         NavigationStack {
@@ -56,15 +68,22 @@ struct PageSetupView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancelar") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Aplicar") { model.applyPageLayout(settings, assets: assets); dismiss() }.accessibilityIdentifier("applyPageSetup")
+                    Button("Aplicar") {
+                        model.applyPageLayout(settings, assets: assets)
+                        applyDefaults()
+                        dismiss()
+                    }.accessibilityIdentifier("applyPageSetup")
                 }
             }
             .fileImporter(isPresented: Binding(get: { picking != nil }, set: { if !$0 { picking = nil } }), allowedContentTypes: [.image, .pdf]) { result in
                 guard let which = picking else { return }
                 picking = nil
                 do {
-                    let asset = try model.bandAsset(from: result.get())
+                    let url = try result.get()
+                    let asset = try model.bandAsset(from: url)
                     assets.append(asset)
+                    // Kept in the gallery, to be chosen again in other documents.
+                    model.keepInBandGallery(asset, name: url.deletingPathExtension().lastPathComponent)
                     switch which {
                     case .header: settings.header?.image = asset.hash
                     case .footer: settings.footer?.image = asset.hash
@@ -72,7 +91,36 @@ struct PageSetupView: View {
                 } catch DocumentError.invalid(let reason) { model.error = reason }
                 catch { model.error = error.localizedDescription }
             }
+            .sheet(item: $browsing) { which in
+                BandGalleryView(model: model) { item in
+                    assets.append(item.asset)
+                    switch which {
+                    case .header: settings.header?.image = item.asset.hash
+                    case .footer: settings.footer?.image = item.asset.hash
+                    }
+                }
+            }
+            .onAppear {
+                if makeDefault.isEmpty {
+                    makeDefault = [.header: isDefault(settings.header, model.bandLibrary.header),
+                                   .footer: isDefault(settings.footer, model.bandLibrary.footer)]
+                }
+            }
         }
+    }
+
+    private func isDefault(_ band: PageBand?, _ standard: PageBand?) -> Bool { band != nil && band == standard }
+
+    /// Marked: the strip as it is now becomes the default. Unmarked where it was the default: no default.
+    private func applyDefaults() {
+        let library = model.bandLibrary
+        var header = library.header, footer = library.footer
+        let wasHeader = isDefault(settingsAtOpen.header, library.header)
+        let wasFooter = isDefault(settingsAtOpen.footer, library.footer)
+        if makeDefault[.header] == true { header = settings.header } else if wasHeader { header = nil }
+        if makeDefault[.footer] == true { footer = settings.footer } else if wasFooter { footer = nil }
+        guard header != library.header || footer != library.footer else { return }
+        model.setDefaultBands(header: header, footer: footer)
     }
 
     @ViewBuilder private var alignmentOptions: some View {
@@ -101,14 +149,88 @@ struct PageSetupView: View {
                     .pickerStyle(.segmented)
                 if let hash = current.image, let image = model.image(hash) {
                     Image(uiImage: image).resizable().scaledToFit().frame(maxHeight: 80).frame(maxWidth: .infinity)
+                    Button("Escolher da galeria…") { browsing = which }
                     Button("Trocar arquivo…") { picking = which }
                     Button("Remover imagem", role: .destructive) { band.wrappedValue?.image = nil }
                 } else {
+                    Button("Escolher da galeria…") { browsing = which }
+                        .accessibilityIdentifier(which == .header ? "headerGallery" : "footerGallery")
                     Button("Carregar imagem ou PDF…") { picking = which }
                 }
+                Toggle("Usar em todo documento novo", isOn: Binding(get: { makeDefault[which] ?? false }, set: { makeDefault[which] = $0 }))
+                    .accessibilityIdentifier(which == .header ? "headerDefault" : "footerDefault")
             }
         } header: { Text(title) } footer: {
-            if which == .footer { Text("O texto da nota fica fora do cabeçalho e do rodapé. Objetos podem entrar neles: uma linha tracejada mostra o limite enquanto você os move.") }
+            if which == .footer { Text("O texto da nota fica fora do cabeçalho e do rodapé. Objetos podem entrar neles: uma linha tracejada mostra o limite enquanto você os move. A imagem carregada fica guardada na galeria; com “Usar em todo documento novo”, cada documento novo já abre com este cabeçalho ou rodapé.") }
+        }
+    }
+}
+
+/// Pictures kept for headers and footers (like Word's): choose one, keep another, rename or take
+/// one out. Taking one out does not change the notes that already use it.
+struct BandGalleryView: View {
+    @Bindable var model: AppModel
+    let onPick: (BandLibrary.Item) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var importing = false
+    @State private var renaming: BandLibrary.Item?
+    @State private var newName = ""
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if model.bandLibrary.gallery.isEmpty {
+                    ContentUnavailableView("Nenhuma imagem guardada", systemImage: "photo.on.rectangle",
+                                           description: Text("Toque em + para guardar um PNG ou outra imagem de cabeçalho ou rodapé."))
+                } else {
+                    ScrollView {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 12)], spacing: 12) {
+                            ForEach(model.bandLibrary.gallery) { item in
+                                Button { onPick(item); dismiss() } label: {
+                                    VStack(spacing: 6) {
+                                        Group {
+                                            if let image = model.image(item.asset.hash) {
+                                                Image(uiImage: image).resizable().scaledToFit()
+                                            } else { Image(systemName: "photo").foregroundStyle(.secondary) }
+                                        }
+                                        .frame(height: 70).frame(maxWidth: .infinity)
+                                        .padding(6).background(.background, in: RoundedRectangle(cornerRadius: 8))
+                                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(.quaternary))
+                                        Text(item.name).font(.caption).lineLimit(2).foregroundStyle(.primary)
+                                    }
+                                }
+                                .buttonStyle(.plain)
+                                .contextMenu {
+                                    Button("Renomear", systemImage: "pencil") { newName = item.name; renaming = item }
+                                    Button("Tirar da galeria", systemImage: "trash", role: .destructive) { model.removeBandPicture(item.id) }
+                                }
+                            }
+                        }
+                        .padding()
+                    }
+                }
+            }
+            .navigationTitle("Galeria")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Fechar") { dismiss() } }
+                ToolbarItem(placement: .primaryAction) {
+                    Button("Guardar imagem", systemImage: "plus") { importing = true }.accessibilityIdentifier("bandGalleryAdd")
+                }
+            }
+            .fileImporter(isPresented: $importing, allowedContentTypes: [.image, .pdf]) { result in
+                do {
+                    let url = try result.get()
+                    let asset = try model.bandAsset(from: url)
+                    model.keepInBandGallery(asset, name: url.deletingPathExtension().lastPathComponent)
+                } catch DocumentError.invalid(let reason) { model.error = reason }
+                catch { model.error = error.localizedDescription }
+            }
+            .alert("Renomear", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
+                TextField("Nome", text: $newName)
+                Button("Cancelar", role: .cancel) { renaming = nil }
+                Button("Salvar") { if let item = renaming { model.renameBandPicture(item.id, to: newName) }; renaming = nil }
+            }
         }
     }
 }

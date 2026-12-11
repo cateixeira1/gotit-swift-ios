@@ -198,10 +198,12 @@ final class Assistant {
     enum Action: String, CaseIterable, Identifiable {
         case summary, organize, questions
         var id: String { rawValue }
-        var title: String {
+        var title: String { title(for: ItemWords(isNote: false)) }
+        /// "Resumir este documento" / "Resumir esta nota".
+        func title(for words: ItemWords) -> String {
             switch self {
-            case .summary: "Resumir este documento"
-            case .organize: "Organizar este documento"
+            case .summary: "Resumir \(words.this)"
+            case .organize: "Organizar \(words.this)"
             case .questions: "Perguntas para revisar"
             }
         }
@@ -321,10 +323,11 @@ final class Assistant {
     /// proposals may choose from; `folder`, the one the note is in.
     func run(_ action: Action, on document: CanvasDocument, folders: [String] = [], folder: String? = nil) {
         guard !isWorking else { return }
-        messages.append(AssistantMessage(role: .user, text: action.title))
+        let words = ItemWords(document)
+        messages.append(AssistantMessage(role: .user, text: action.title(for: words)))
         let note = AssistantPrompts.noteText(document)
         guard !note.text.isEmpty else {
-            messages.append(AssistantMessage(role: .assistant, text: "", failure: "Este documento ainda não tem texto para o assistente ler."))
+            messages.append(AssistantMessage(role: .assistant, text: "", failure: "\(words.This) ainda não tem texto para o assistente ler."))
             return
         }
         var answer = AssistantMessage(role: .assistant, text: "")
@@ -338,19 +341,19 @@ final class Assistant {
         }
         if action == .organize {
             let prompt = NoteProposals.prompt(title: document.title, text: note.text, truncated: note.truncated, folders: folders)
-            answer.proposes = true; answer.status = "Lendo o documento…"
+            answer.proposes = true; answer.status = "Lendo \(words.the)…"
             let title = document.title, text = note.text
             start(answer, maxTokens: 260, finish: { message in
                 let proposal = NoteProposals.parse(message.text, note: text, currentTitle: title, currentFolder: folder, folders: folders)
                 message.proposal = proposal
-                if proposal.isEmpty { message.failure = "Não encontrei nada para propor neste documento (título, pasta ou tarefas)." }
+                if proposal.isEmpty { message.failure = "Não encontrei nada para propor \(words.inThis) (título, pasta ou tarefas)." }
             }) { (prompt, []) }
             return
         }
         // A summary is shorter than its note: a short note is not summarized at all.
         let plan = AssistantPrompts.SummaryPlan(noteWords: AssistantPrompts.wordCount(note.text))
         guard plan.worthSummarizing else {
-            answer.failure = "Este documento é curto (\(plan.noteWords) palavras): um resumo ficaria do tamanho dele."
+            answer.failure = "\(words.This) é \(words.g("curto", "curta")) (\(plan.noteWords) palavras): um resumo ficaria do tamanho \(words.g("dele", "dela"))."
             messages.append(answer)
             return
         }

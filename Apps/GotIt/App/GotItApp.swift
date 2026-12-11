@@ -1150,7 +1150,7 @@ final class AppModel {
                   let audio = current.blocks.first(where: { $0.id == blockID }),
                   let page = current.pageID(for: blockID) else { return }
             if placement == .card, placeTranscriptCard(text, beside: audio, page: page, in: current) { return }
-            if placement == .card { self.error = "A transcrição é longa demais para um bloco: ela foi colocada no texto do documento." }
+            if placement == .card { self.error = "A transcrição é longa demais para um bloco: ela foi colocada no texto \(ItemWords(current).ofThe)." }
             let area = current.canvas.textArea, frame = audio.layout.frame
             let x = min(max(frame.x, area.x), area.x + area.width - 80)
             var box = CanvasBlock(layout: .init(mode: .absolute, frame: .init(x: x, y: frame.y + frame.height + 8, width: area.x + area.width - x, height: 44)),
@@ -1497,7 +1497,7 @@ final class AppModel {
                 strokes.append(.init(kind: "conector", page: index + 1, points: original.points.map { [rounded($0.x), rounded($0.y), 0] }))
             }
         }
-        guard !strokes.isEmpty else { throw DocumentError.invalid("Este documento não tem traços desenhados.") }
+        guard !strokes.isEmpty else { throw DocumentError.invalid("\(ItemWords(document).This) não tem traços desenhados.") }
         var system = utsname(); uname(&system)
         let machine = withUnsafeBytes(of: &system.machine) { raw in String(decoding: raw.prefix { $0 != 0 }, as: UTF8.self) }
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
@@ -1570,7 +1570,7 @@ struct AppScreen: View {
                         Button { Task { await model.history(undo: false) } } label: { Image(systemName: "arrow.uturn.forward") }.disabled(model.isSaving)
                         Menu {
                             Button("Tamanho e opções do canvas") { showPage = true }
-                            if document.kind == .note { Button("Teia deste documento") { Task { await model.createWeb(including: document.id) } } }
+                            if document.kind == .note { Button("Teia \(ItemWords(document).ofThis)") { Task { await model.createWeb(including: document.id) } } }
                             else {
                                 Menu("Adicionar documento à Teia") { ForEach(model.activeSummaries.filter { $0.kind == .note }) { summary in Button(summary.title) { model.addNote(summary) } } }
                             }
@@ -1601,12 +1601,12 @@ struct AppScreen: View {
                                     catch { model.error = "Não foi possível criar o PDF: \(error.localizedDescription)" }
                                 }
                             }
-                            Button("Exportar traços deste documento", systemImage: "scribble") {
+                            Button("Exportar traços \(ItemWords(document).ofThis)", systemImage: "scribble") {
                                 do { sharing = ShareFile(url: try model.exportInk(of: document)) }
                                 catch let DocumentError.invalid(text) { model.error = text }
                                 catch { model.error = String(describing: error) }
                             }
-                            Button("Citado em…", systemImage: "link") { showBacklinks = true }.accessibilityIdentifier("backlinks")
+                            Button(ItemWords(document).g("Citado em…", "Citada em…"), systemImage: "link") { showBacklinks = true }.accessibilityIdentifier("backlinks")
                             Button("Medir desempenho do aparelho", systemImage: "speedometer") { showDiagnostics = true }
                         } label: { Image(systemName: "ellipsis.circle") }.accessibilityIdentifier("documentOptions")
                     }

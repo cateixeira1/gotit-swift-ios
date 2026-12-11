@@ -161,7 +161,7 @@ struct PageSetupView: View {
                     .accessibilityIdentifier(which == .header ? "headerDefault" : "footerDefault")
             }
         } header: { Text(title) } footer: {
-            if which == .footer { Text("O texto do documento fica fora do cabeçalho e do rodapé. Objetos podem entrar neles: uma linha tracejada mostra o limite enquanto você os move. A imagem carregada fica guardada na galeria; com “Usar em todo documento novo”, cada documento novo já abre com este cabeçalho ou rodapé.") }
+            if which == .footer { Text("O texto \(ItemWords(model.document).ofThe) fica fora do cabeçalho e do rodapé. Objetos podem entrar neles: uma linha tracejada mostra o limite enquanto você os move. A imagem carregada fica guardada na galeria; com “Usar em todo documento novo”, cada documento novo já abre com este cabeçalho ou rodapé.") }
         }
     }
 }

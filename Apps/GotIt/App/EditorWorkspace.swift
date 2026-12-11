@@ -167,7 +167,7 @@ struct EditorWorkspace: View {
         }
         .sheet(isPresented: $showRecorder) {
             let target = (page: pageID, document: document.id)
-            AudioRecorderView { url, placement in
+            AudioRecorderView(words: ItemWords(model.document)) { url, placement in
                 Task {
                     await model.insertAudio(from: url, transcribe: placement, pageID: target.page, documentID: target.document)
                     try? FileManager.default.removeItem(at: url)
@@ -177,7 +177,7 @@ struct EditorWorkspace: View {
         .confirmationDialog("Onde colocar a transcrição?", isPresented: Binding(get: { transcribing != nil }, set: { if !$0 { transcribing = nil } }),
                             titleVisibility: .visible, presenting: transcribing) { id in
             Button("Bloco próprio ao lado do áudio") { Task { await model.transcribe(id, placement: .card) } }
-            Button("Texto no documento, abaixo do áudio") { Task { await model.transcribe(id, placement: .text) } }
+            Button("Texto \(ItemWords(model.document).inThe), abaixo do áudio") { Task { await model.transcribe(id, placement: .text) } }
         }
         .sheet(item: $linking) { request in
             NotePicker(model: model, excluding: document.id) { summary in request.answer(summary.id, summary.title) }
@@ -478,7 +478,7 @@ struct EditorWorkspace: View {
         session.perform(.finish)
         guard let story = model.mainStory(of: document), let text = model.storyText(story),
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            model.error = "Este documento ainda não tem texto para revisar."
+            model.error = "\(ItemWords(model.document).This) ainda não tem texto para revisar."
             return
         }
         guard model.assistant.install == .installed else {

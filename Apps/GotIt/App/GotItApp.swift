@@ -1534,6 +1534,9 @@ struct AppScreen: View {
     @State private var wordQuestion: String?
     @State private var showTrash = false
     @State private var showBacklinks = false
+    @State private var askPDFPassword = false
+    /// The PDF with a password just made: shared once its sheet has closed.
+    @State private var protectedPDF: URL?
     @State private var showAssistant = false
     /// The floating pen is at the bottom right of an open note (not of a simple note), and the
     /// detail column is what is on screen.
@@ -1581,6 +1584,8 @@ struct AppScreen: View {
                                     do { sharing = ShareFile(url: try model.exportPDF(of: document)) }
                                     catch { model.error = "Não foi possível criar o PDF: \(error.localizedDescription)" }
                                 }.accessibilityIdentifier("exportPDF")
+                                Button("Exportar como PDF com senha…", systemImage: "lock.doc") { askPDFPassword = true }
+                                    .accessibilityIdentifier("exportProtectedPDF")
                                 if model.isLinkedToWord(document.id) {
                                     Button("Salvar no arquivo do Word", systemImage: "square.and.arrow.down") {
                                         if let question = model.wordSaveQuestion(for: document) { wordQuestion = question }
@@ -1615,6 +1620,14 @@ struct AppScreen: View {
                 .sheet(isPresented: $showDiagnostics) { DiagnosticsView(assistant: model.assistant.install == .installed ? model.assistant : nil) }
                 .sheet(isPresented: $showBacklinks) { BacklinksView(model: model, documentID: document.id) }
                 .sheet(item: $sharing) { file in ActivitySheet(url: file.url) }
+                .sheet(isPresented: $askPDFPassword, onDismiss: {
+                    if let url = protectedPDF { protectedPDF = nil; sharing = ShareFile(url: url) }
+                }) {
+                    ProtectedPDFSheet(words: ItemWords(document)) { password in
+                        do { protectedPDF = try model.exportProtectedPDF(of: document, password: password); return nil }
+                        catch { return "Não foi possível criar o PDF com senha: \(error)" }
+                    }
+                }
                 .alert("Salvar no arquivo do Word", isPresented: Binding(get: { wordQuestion != nil }, set: { if !$0 { wordQuestion = nil } })) {
                     if wordQuestion?.hasPrefix("O arquivo do Word deste documento não foi encontrado") == true {
                         Button("OK", role: .cancel) { wordQuestion = nil }

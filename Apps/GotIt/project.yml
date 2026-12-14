@@ -42,6 +42,8 @@ targets:
         product: GotItCanvasUI
       - package: GotIt
         product: GotItDocx
+      - package: GotIt
+        product: GotItPDF
       # LiteRT-LM ships for iPhone/iPad and their Simulator only: not linked into Mac Catalyst
       # (the code checks `canImport(LiteRTLM)`; there the search by meaning is not offered).
       - package: LiteRTLM
@@ -66,6 +68,8 @@ targets:
         product: GotItCanvasUI
       - package: GotIt
         product: GotItDocx
+      - package: GotIt
+        product: GotItPDF
   GotItAppUITests:
     type: bundle.ui-testing
     platform: iOS

@@ -9,7 +9,8 @@ let package = Package(
         .library(name: "GotItPersistence", targets: ["GotItPersistence"]),
         .library(name: "GotItCanvas", targets: ["GotItCanvas"]),
         .library(name: "GotItCanvasUI", targets: ["GotItCanvasUI"]),
-        .library(name: "GotItDocx", targets: ["GotItDocx"])
+        .library(name: "GotItDocx", targets: ["GotItDocx"]),
+        .library(name: "GotItPDF", targets: ["GotItPDF"])
     ],
     targets: [
         .systemLibrary(name: "CSQLite", pkgConfig: "sqlite3", providers: [.apt(["libsqlite3-dev"])]),
@@ -19,9 +20,12 @@ let package = Package(
         .target(name: "GotItPersistence", dependencies: ["GotItDomain", "CSQLite"], resources: [.process("Migrations")]),
         // Word documents (.docx): read and written in Swift alone, so it is tested on Linux too.
         .target(name: "GotItDocx", dependencies: ["GotItDomain"]),
+        // PDF with a password (AES-256, revision 6): Swift alone, so it is tested on Linux too.
+        .target(name: "GotItPDF"),
         .testTarget(name: "GotItDomainTests", dependencies: ["GotItDomain"]),
         .testTarget(name: "GotItPersistenceTests", dependencies: ["GotItPersistence", "CSQLite"]),
         .testTarget(name: "GotItCanvasTests", dependencies: ["GotItCanvas"]),
-        .testTarget(name: "GotItDocxTests", dependencies: ["GotItDocx", "GotItDomain"], resources: [.copy("Fixtures")])
+        .testTarget(name: "GotItDocxTests", dependencies: ["GotItDocx", "GotItDomain"], resources: [.copy("Fixtures")]),
+        .testTarget(name: "GotItPDFTests", dependencies: ["GotItPDF"])
     ]
 )

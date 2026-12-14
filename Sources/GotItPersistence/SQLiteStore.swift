@@ -92,21 +92,51 @@ public actor SQLiteStore {
     /// One decoder and one encoder for the whole store (every row read or written uses them).
     private let decoder = JSONDecoder()
     private let encoder = JSONEncoder()
+    /// Seals the rows when the library is in the vault.
+    private let seal: RowSeal
 
     /// Use an app-owned Application Support URL. Parent directory must already exist.
     /// History keeps at most `historyLimit` groups and about `historyByteLimit` bytes of deltas per document.
-    public init(url: URL, historyLimit: Int = 50, historyByteLimit: Int = 32 * 1024 * 1024) throws {
+    /// With `sealer`, the library must be in that vault (`convert`); without it, outside any vault.
+    public init(url: URL, historyLimit: Int = 50, historyByteLimit: Int = 32 * 1024 * 1024, sealer: RecordSealer? = nil) throws {
         guard url.isFileURL, !url.path.utf8.contains(0), historyLimit > 0, historyByteLimit > 0 else {
             throw DocumentError.invalid("Expected a file URL and positive history limits")
         }
         let db = try SQLiteConnection(path: url.path)
         try MigrationManager.migrate(db)
+        switch (try VaultedLibrary.vaultID(db), sealer) {
+        case (nil, nil): break
+        case (nil, _?): try? db.close(); throw VaultedLibraryError.notSealed
+        case (_?, nil): try? db.close(); throw VaultedLibraryError.locked
+        case (let stored?, let sealer?):
+            guard stored == sealer.vaultID else { try? db.close(); throw VaultedLibraryError.otherVault }
+            try VaultedLibrary.useMemoryIndexes(db)
+        }
         self.db = db
+        self.seal = RowSeal(sealer: sealer)
         self.historyLimit = historyLimit
         self.historyByteLimit = historyByteLimit
     }
 
     public func close() throws { try db.close() }
+
+    /// The vault the library at `url` is sealed with; nil when it is outside the vault.
+    public static func vaultID(at url: URL) throws -> String? {
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        let db = try SQLiteConnection(path: url.path)
+        defer { try? db.close() }
+        try MigrationManager.migrate(db)
+        return try VaultedLibrary.vaultID(db)
+    }
+
+    /// Puts the library at `url` in a vault, takes it out (`to` nil) or moves it to another one.
+    /// No store may have it open. The search index and the search by meaning start again.
+    public static func convert(url: URL, from old: RecordSealer?, to new: RecordSealer?) throws {
+        let db = try SQLiteConnection(path: url.path)
+        defer { try? db.close() }
+        try MigrationManager.migrate(db)
+        try VaultedLibrary.convert(db, from: old, to: new)
+    }
 
     @discardableResult
     public func create(_ document: CanvasDocument) throws -> CanvasDocument {
@@ -114,8 +144,8 @@ public actor SQLiteStore {
         guard document.revision == 0 else { throw DocumentError.invalid("New documents start at revision zero") }
         try DocumentValidator.validate(document)
         return try db.transaction {
-            try db.execute("INSERT INTO documents(id, metadata) VALUES (?, ?)",
-                           [.text(document.id.uuidString), .blob(try metadata(document))])
+            try db.execute("INSERT INTO documents(id, metadata, revision) VALUES (?, ?, ?)",
+                           [.text(document.id.uuidString), try seal.put(try metadata(document), RowSeal.document(document.id.uuidString)), .integer(document.revision)])
             try writeContents(document)
             try index(from: nil, to: document)
             return document
@@ -130,11 +160,12 @@ public actor SQLiteStore {
 
     public func listDocuments() throws -> [DocumentSummary] {
         try db.execute("""
-            SELECT documents.metadata, trash.trashed_at, document_folders.folder_id FROM documents
+            SELECT documents.metadata, trash.trashed_at, document_folders.folder_id, documents.id FROM documents
             LEFT JOIN trash ON trash.document_id = documents.id LEFT JOIN document_folders ON document_folders.document_id = documents.id
             ORDER BY documents.id
             """).map { row in
-            let document: CanvasDocument = try decode(row[0])
+            guard case .text(let key) = row[3] else { throw PersistenceError.corruptData("Invalid document ID") }
+            let document: CanvasDocument = try decode(row[0], RowSeal.document(key))
             // Milliseconds since 1970; NULL when the document is not in the Lixeira.
             let trashedAt = row[1].int.map { Date(timeIntervalSince1970: Double($0) / 1000) }
             var folder: UUID?
@@ -150,7 +181,7 @@ public actor SQLiteStore {
         let saved = try db.transaction {
             if let operationID, let receipt = try db.execute("SELECT document_id, expected_revision, commands FROM edit_receipts WHERE id = ?", [.text(operationID.uuidString)]).first {
                 guard case .text(let owner) = receipt[0], owner == documentID.uuidString, receipt[1].int == expectedRevision,
-                      let bytes = receipt[2].data, try JSONDecoder().decode([DocumentCommand].self, from: bytes) == commands else {
+                      let bytes = try? seal.take(receipt[2], RowSeal.receipt(operationID.uuidString)), try JSONDecoder().decode([DocumentCommand].self, from: bytes) == commands else {
                     throw DocumentError.invalid("Operation ID reused with different contents")
                 }
                 return try readDocument(documentID)
@@ -161,9 +192,9 @@ public actor SQLiteStore {
             try advance(&after, from: before)
             try writeContents(after, previous: before)
             try index(from: before, to: after)
-            try HistoryStore.record(db, before: before, after: after, commands: commands, limit: historyLimit, byteLimit: historyByteLimit, group: historyGroup)
+            try HistoryStore.record(db, seal: seal, before: before, after: after, commands: commands, limit: historyLimit, byteLimit: historyByteLimit, group: historyGroup)
             if let operationID {
-                try db.execute("INSERT INTO edit_receipts VALUES (?, ?, ?, ?)", [.text(operationID.uuidString), .text(documentID.uuidString), .integer(expectedRevision), .blob(try JSONEncoder().encode(commands))])
+                try db.execute("INSERT INTO edit_receipts VALUES (?, ?, ?, ?)", [.text(operationID.uuidString), .text(documentID.uuidString), .integer(expectedRevision), try seal.put(try JSONEncoder().encode(commands), RowSeal.receipt(operationID.uuidString))])
             }
             return after
         }
@@ -239,17 +270,17 @@ public actor SQLiteStore {
         guard !rows.isEmpty else { return hashes }
         let cursor = try HistoryStore.cursor(db, id: id)
         let current = try JSONValue.of(assets)
-        func follow(_ data: Data?, from state: JSONValue) throws -> JSONValue {
-            guard let data else { throw PersistenceError.corruptData("Missing delta") }
+        func follow(_ row: [SQLValue], _ column: Int, from state: JSONValue) throws -> JSONValue {
+            let data = try seal.take(row[column], RowSeal.history(column == 1 ? "before_snapshot" : "after_snapshot", id.uuidString, row[0].int ?? 0))
             guard let next = try decoder.decode(DocumentDelta.self, from: data).applying(toAssets: state),
                   let found = DocumentDelta.assetHashes(in: next) else { throw PersistenceError.corruptData("Delta cannot be followed by its assets") }
             hashes.formUnion(found)
             return next
         }
         var state = current
-        for row in rows.reversed() where (row[0].int ?? 0) <= cursor { state = try follow(row[1].data, from: state) }
+        for row in rows.reversed() where (row[0].int ?? 0) <= cursor { state = try follow(row, 1, from: state) }
         state = current
-        for row in rows where (row[0].int ?? 0) > cursor { state = try follow(row[2].data, from: state) }
+        for row in rows where (row[0].int ?? 0) > cursor { state = try follow(row, 2, from: state) }
         return hashes
     }
 
@@ -264,12 +295,12 @@ public actor SQLiteStore {
         let rows = try db.execute("SELECT sequence, before_snapshot, after_snapshot FROM history WHERE document_id = ? ORDER BY sequence", [.text(id.uuidString)])
         var state = current
         for row in rows.reversed() where (row[0].int ?? 0) <= cursor {
-            guard let data = row[1].data else { throw PersistenceError.corruptData("Missing inverse delta") }
+            let data = try seal.take(row[1], RowSeal.history("before_snapshot", id.uuidString, row[0].int ?? 0))
             state = try decoder.decode(DocumentDelta.self, from: data).applying(to: state); retain(state)
         }
         state = current
         for row in rows where (row[0].int ?? 0) > cursor {
-            guard let data = row[2].data else { throw PersistenceError.corruptData("Missing forward delta") }
+            let data = try seal.take(row[2], RowSeal.history("after_snapshot", id.uuidString, row[0].int ?? 0))
             state = try decoder.decode(DocumentDelta.self, from: data).applying(to: state); retain(state)
         }
         return hashes
@@ -280,6 +311,10 @@ public actor SQLiteStore {
         try db.transaction {
             try checkRevision(readDocument(id), expected: expectedRevision)
             try db.execute("DELETE FROM search_text WHERE document_id = ?", [.text(id.uuidString)])
+            // Inside the vault these live in memory, where nothing deletes them with the note.
+            try db.execute("DELETE FROM note_links WHERE source_id = ?", [.text(id.uuidString)])
+            try db.execute("DELETE FROM semantic_chunks WHERE document_id = ?", [.text(id.uuidString)])
+            try db.execute("DELETE FROM semantic_documents WHERE document_id = ?", [.text(id.uuidString)])
             try db.execute("DELETE FROM documents WHERE id = ?", [.text(id.uuidString)])
         }
         if cachedDocument?.id == id { cachedDocument = nil }
@@ -307,6 +342,9 @@ public actor SQLiteStore {
         let count = try db.transaction {
             let ids = try db.execute("SELECT document_id FROM trash")
             try db.execute("DELETE FROM search_text WHERE document_id IN (SELECT document_id FROM trash)")
+            try db.execute("DELETE FROM note_links WHERE source_id IN (SELECT document_id FROM trash)")
+            try db.execute("DELETE FROM semantic_chunks WHERE document_id IN (SELECT document_id FROM trash)")
+            try db.execute("DELETE FROM semantic_documents WHERE document_id IN (SELECT document_id FROM trash)")
             try db.execute("DELETE FROM documents WHERE id IN (SELECT document_id FROM trash)")
             return ids.count
         }
@@ -457,8 +495,8 @@ public actor SQLiteStore {
         }
     }
 
-    /// The revision kept in a document's metadata (JSON), for comparing in SQL.
-    private static let revisionSQL = "json_extract(CAST(documents.metadata AS TEXT), '$.revision')"
+    /// The revision of a document, for comparing in SQL (kept beside its sealed metadata).
+    private static let revisionSQL = "documents.revision"
 
     /// Keeps the vectors made for `work` (keyed by passage hash) and drops passages the note no
     /// longer has, then records the revision read. One transaction.
@@ -542,7 +580,8 @@ public actor SQLiteStore {
     /// Every folder, by name (case and accents ignored) within each parent.
     public func listFolders() throws -> [Folder] {
         try db.execute("SELECT id, parent_id, name, created_at FROM folders").compactMap { row -> Folder? in
-            guard case .text(let id) = row[0], let uuid = UUID(uuidString: id), case .text(let name) = row[2] else { return nil }
+            guard case .text(let id) = row[0], let uuid = UUID(uuidString: id) else { return nil }
+            let name = try seal.takeText(row[2], RowSeal.folder(id))
             var parent: UUID?
             if case .text(let value) = row[1] { parent = UUID(uuidString: value) }
             return Folder(id: uuid, name: name, parentID: parent, createdAt: Date(timeIntervalSince1970: Double(row[3].int ?? 0) / 1000))
@@ -555,7 +594,7 @@ public actor SQLiteStore {
         try db.transaction {
             if let parent { try requireFolder(parent) }
             try db.execute("INSERT INTO folders(id, parent_id, name, created_at) VALUES (?, ?, ?, ?)",
-                           [.text(folder.id.uuidString), parent.map { SQLValue.text($0.uuidString) } ?? .null, .text(folder.name),
+                           [.text(folder.id.uuidString), parent.map { SQLValue.text($0.uuidString) } ?? .null, try seal.putText(folder.name, RowSeal.folder(folder.id.uuidString)),
                             .integer(Int64((date.timeIntervalSince1970 * 1000).rounded()))])
         }
         return folder
@@ -570,7 +609,7 @@ public actor SQLiteStore {
             if let parent { try requireFolder(parent) }
             for id in documents { _ = try readHeader(id) }
             try db.execute("INSERT INTO folders(id, parent_id, name, created_at) VALUES (?, ?, ?, ?)",
-                           [.text(folder.id.uuidString), parent.map { SQLValue.text($0.uuidString) } ?? .null, .text(folder.name),
+                           [.text(folder.id.uuidString), parent.map { SQLValue.text($0.uuidString) } ?? .null, try seal.putText(folder.name, RowSeal.folder(folder.id.uuidString)),
                             .integer(Int64((date.timeIntervalSince1970 * 1000).rounded()))])
             for id in Set(documents) {
                 try db.execute("INSERT OR REPLACE INTO document_folders(document_id, folder_id) VALUES (?, ?)", [.text(id.uuidString), .text(folder.id.uuidString)])
@@ -583,7 +622,7 @@ public actor SQLiteStore {
         let valid = try Folder.validName(name)
         try db.transaction {
             try requireFolder(id)
-            try db.execute("UPDATE folders SET name = ? WHERE id = ?", [.text(valid), .text(id.uuidString)])
+            try db.execute("UPDATE folders SET name = ? WHERE id = ?", [try seal.putText(valid, RowSeal.folder(id.uuidString)), .text(id.uuidString)])
         }
     }
 
@@ -645,14 +684,14 @@ public actor SQLiteStore {
         guard let row = try db.execute("SELECT metadata FROM documents WHERE id = ?", [.text(id.uuidString)]).first else {
             throw DocumentError.missingDocument(id)
         }
-        return try decode(row[0])
+        return try decode(row[0], RowSeal.document(id.uuidString))
     }
 
     private func restore(_ id: UUID, expectedRevision: Int64, undo: Bool) throws -> CanvasDocument {
         try db.transaction {
             let before = try readDocument(id)
             try checkRevision(before, expected: expectedRevision)
-            var restored = try HistoryStore.restore(db, document: before, undo: undo)
+            var restored = try HistoryStore.restore(db, seal: seal, document: before, undo: undo)
             try advance(&restored, from: before)
             try DocumentValidator.validate(restored)
             try writeContents(restored, previous: before)
@@ -680,9 +719,8 @@ public actor SQLiteStore {
         return try encoder.encode(header)
     }
 
-    private func decode<T: Decodable>(_ value: SQLValue) throws -> T {
-        guard let data = value.data else { throw PersistenceError.corruptData("Expected JSON blob") }
-        return try decoder.decode(T.self, from: data)
+    private func decode<T: Decodable>(_ value: SQLValue, _ aad: @autoclosure () -> String) throws -> T {
+        try decoder.decode(T.self, from: try seal.take(value, aad()))
     }
 
     private func readDocument(_ id: UUID) throws -> CanvasDocument {
@@ -690,7 +728,7 @@ public actor SQLiteStore {
         guard let row = try db.execute("SELECT metadata FROM documents WHERE id = ?", [key]).first else {
             throw DocumentError.missingDocument(id)
         }
-        var document: CanvasDocument = try decode(row[0])
+        var document: CanvasDocument = try decode(row[0], RowSeal.document(id.uuidString))
         guard document.id == id else { throw PersistenceError.corruptData("Document ID mismatch") }
         // Read the revision while holding SQLite's transaction lock: another connection
         // invalidates this single-document cache by committing a new revision.
@@ -703,13 +741,12 @@ public actor SQLiteStore {
         var texts: [String: RichText] = [:]
         for row in textRows {
             guard case .text(let blockID) = row[0] else { throw PersistenceError.corruptData("Invalid text owner") }
-            texts[blockID] = try decode(row[1])
+            texts[blockID] = try decode(row[1], RowSeal.text(id.uuidString, blockID))
         }
         document.blocks = try db.execute("SELECT id, metadata FROM blocks WHERE document_id = ? ORDER BY ordinal", [key]).map { row in
-            var block: CanvasBlock = try decode(row[1])
-            guard case .text(let storedID) = row[0], storedID == block.id.uuidString else {
-                throw PersistenceError.corruptData("Block ID mismatch")
-            }
+            guard case .text(let storedID) = row[0] else { throw PersistenceError.corruptData("Block ID mismatch") }
+            var block: CanvasBlock = try decode(row[1], RowSeal.block(id.uuidString, storedID))
+            guard storedID == block.id.uuidString else { throw PersistenceError.corruptData("Block ID mismatch") }
             if case .text = block.content {
                 guard let text = texts.removeValue(forKey: block.id.uuidString) else {
                     throw PersistenceError.corruptData("Missing rich text")
@@ -720,22 +757,27 @@ public actor SQLiteStore {
         }
         guard texts.isEmpty else { throw PersistenceError.corruptData("Unexpected rich text row") }
         document.assets = try readAssets(key)
-        document.relations = try db.execute("SELECT metadata FROM block_relations WHERE document_id = ? ORDER BY ordinal", [key]).map { try decode($0[0]) }
+        document.relations = try db.execute("SELECT id, metadata FROM block_relations WHERE document_id = ? ORDER BY ordinal", [key]).map { row in
+            guard case .text(let relationID) = row[0] else { throw PersistenceError.corruptData("Invalid relation ID") }
+            return try decode(row[1], RowSeal.relation(id.uuidString, relationID))
+        }
         try DocumentValidator.validate(document)
         return document
     }
 
     /// A note's assets with their derivatives, in order.
     private func readAssets(_ key: SQLValue) throws -> [Asset] {
-        let derivatives = try db.execute("SELECT asset_hash, metadata FROM asset_derivatives WHERE document_id = ? ORDER BY ordinal", [key])
+        guard case .text(let document) = key else { throw PersistenceError.corruptData("Invalid document ID") }
+        let derivatives = try db.execute("SELECT asset_hash, role, metadata FROM asset_derivatives WHERE document_id = ? ORDER BY ordinal", [key])
         var byHash: [String: [AssetDerivative]] = [:]
         for row in derivatives {
-            guard case .text(let hash) = row[0] else { throw PersistenceError.corruptData("Invalid derivative owner") }
-            byHash[hash, default: []].append(try decode(row[1]))
+            guard case .text(let hash) = row[0], case .text(let role) = row[1] else { throw PersistenceError.corruptData("Invalid derivative owner") }
+            byHash[hash, default: []].append(try decode(row[2], RowSeal.derivative(document, hash, role)))
         }
         let assets: [Asset] = try db.execute("SELECT hash, metadata FROM assets WHERE document_id = ? ORDER BY ordinal", [key]).map { row in
-            var asset: Asset = try decode(row[1])
-            guard case .text(let hash) = row[0], hash == asset.hash else { throw PersistenceError.corruptData("Asset hash mismatch") }
+            guard case .text(let hash) = row[0] else { throw PersistenceError.corruptData("Asset hash mismatch") }
+            var asset: Asset = try decode(row[1], RowSeal.asset(document, hash))
+            guard hash == asset.hash else { throw PersistenceError.corruptData("Asset hash mismatch") }
             asset.derivatives = byHash.removeValue(forKey: asset.hash) ?? []
             return asset
         }
@@ -746,7 +788,9 @@ public actor SQLiteStore {
     /// Upsert only changed rows; never delete/reinsert unrelated blocks on typing.
     private func writeContents(_ document: CanvasDocument, previous: CanvasDocument? = nil) throws {
         let key = SQLValue.text(document.id.uuidString)
-        try db.execute("UPDATE documents SET metadata = ? WHERE id = ?", [.blob(try metadata(document)), key])
+        let documentID = document.id.uuidString
+        try db.execute("UPDATE documents SET metadata = ?, revision = ? WHERE id = ?",
+                       [try seal.put(try metadata(document), RowSeal.document(documentID)), .integer(document.revision), key])
         let oldBlocks = Dictionary(uniqueKeysWithValues: (previous?.blocks ?? []).enumerated().map { ($0.element.id, ($0.offset, $0.element)) })
         let oldAssets = Dictionary(uniqueKeysWithValues: (previous?.assets ?? []).enumerated().map { ($0.element.hash, ($0.offset, $0.element)) })
         let oldRelations = Dictionary(uniqueKeysWithValues: (previous?.relations ?? []).enumerated().map { ($0.element.id, ($0.offset, $0.element)) })
@@ -770,10 +814,10 @@ public actor SQLiteStore {
             var header = asset
             header.derivatives = []
             try db.execute("INSERT INTO assets VALUES (?, ?, ?, ?) ON CONFLICT(document_id, hash) DO UPDATE SET ordinal=excluded.ordinal, metadata=excluded.metadata",
-                           [key, .text(asset.hash), .integer(Int64(ordinal)), .blob(try encoder.encode(header))])
+                           [key, .text(asset.hash), .integer(Int64(ordinal)), try seal.put(try encoder.encode(header), RowSeal.asset(documentID, asset.hash))])
             for (index, derivative) in asset.derivatives.enumerated() {
                 try db.execute("INSERT INTO asset_derivatives VALUES (?, ?, ?, ?, ?)",
-                               [key, .text(asset.hash), .text(derivative.role), .integer(Int64(index)), .blob(try encoder.encode(derivative))])
+                               [key, .text(asset.hash), .text(derivative.role), .integer(Int64(index)), try seal.put(try encoder.encode(derivative), RowSeal.derivative(documentID, asset.hash, derivative.role))])
             }
         }
         for (ordinal, block) in document.blocks.enumerated() {
@@ -784,18 +828,18 @@ public actor SQLiteStore {
                 block.parentID.map { .text($0.uuidString) } ?? .null,
                 block.layout.anchorID.map { .text($0.uuidString) } ?? .null,
                 block.content.assetHash.map { .text($0) } ?? .null,
-                .integer(Int64(ordinal)), .blob(try encoder.encode(header))])
+                .integer(Int64(ordinal)), try seal.put(try encoder.encode(header), RowSeal.block(documentID, block.id.uuidString))])
             try db.execute("DELETE FROM text_contents WHERE document_id = ? AND block_id = ?", [key, .text(block.id.uuidString)])
             if case .text(let text) = block.content {
                 try db.execute("INSERT INTO text_contents VALUES (?, ?, ?)",
-                               [key, .text(block.id.uuidString), .blob(try encoder.encode(text))])
+                               [key, .text(block.id.uuidString), try seal.put(try encoder.encode(text), RowSeal.text(documentID, block.id.uuidString))])
             }
         }
         for (ordinal, relation) in document.relations.enumerated() {
             if let old = oldRelations[relation.id], old.0 == ordinal, old.1 == relation { continue }
             try db.execute("INSERT INTO block_relations VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(document_id, id) DO UPDATE SET source_id=excluded.source_id, target_id=excluded.target_id, ordinal=excluded.ordinal, metadata=excluded.metadata", [key, .text(relation.id.uuidString),
                 .text(relation.sourceID.uuidString), .text(relation.targetID.uuidString),
-                .integer(Int64(ordinal)), .blob(try encoder.encode(relation))])
+                .integer(Int64(ordinal)), try seal.put(try encoder.encode(relation), RowSeal.relation(documentID, relation.id.uuidString))])
         }
     }
 }

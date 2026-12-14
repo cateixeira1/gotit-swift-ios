@@ -7,7 +7,7 @@ enum MigrationManager {
             guard let version = try db.execute("PRAGMA user_version").first?.first?.int else {
                 throw PersistenceError.corruptData("Missing schema version")
             }
-            guard version <= 11 else { throw PersistenceError.unsupportedSchema(version) }
+            guard version <= 12 else { throw PersistenceError.unsupportedSchema(version) }
             if version == 0 {
                 guard let url = Bundle.module.url(forResource: "001_document_core", withExtension: "sql") else {
                     throw PersistenceError.corruptData("Missing bundled migration")
@@ -96,6 +96,19 @@ enum MigrationManager {
                                                                revision INTEGER NOT NULL, model TEXT NOT NULL);
                 """)
                 try db.execute("PRAGMA user_version = 11")
+            }
+            // Version 12: the vault. The revision gets a column of its own (it was read from the
+            // note's JSON, which the vault seals), and `vault_state` says which vault seals the rows.
+            if version < 12 {
+                let columns = try db.execute("PRAGMA table_info(documents)").compactMap { row -> String? in
+                    if case .text(let name) = row[1] { return name }; return nil
+                }
+                if !columns.contains("revision") { try db.execute("ALTER TABLE documents ADD COLUMN revision INTEGER NOT NULL DEFAULT 0") }
+                try db.script("""
+                UPDATE documents SET revision = coalesce(json_extract(CAST(metadata AS TEXT), '$.revision'), 0);
+                CREATE TABLE IF NOT EXISTS vault_state (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);
+                """)
+                try db.execute("PRAGMA user_version = 12")
             }
         }
         try db.execute("PRAGMA journal_mode = WAL")

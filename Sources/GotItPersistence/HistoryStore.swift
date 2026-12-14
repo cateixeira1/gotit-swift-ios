@@ -16,7 +16,7 @@ enum HistoryStore {
         return cursor
     }
 
-    static func record(_ db: SQLiteConnection, before: CanvasDocument, after: CanvasDocument,
+    static func record(_ db: SQLiteConnection, seal: RowSeal = RowSeal(sealer: nil), before: CanvasDocument, after: CanvasDocument,
                        commands: [DocumentCommand], limit: Int, byteLimit: Int = Int.max, group: String?) throws {
         let id = SQLValue.text(before.id.uuidString)
         let position = try cursor(db, id: before.id)
@@ -28,15 +28,20 @@ enum HistoryStore {
         var sequence = position + 1
         if let group, !nextExists,
            let row = try db.execute("SELECT commands, before_snapshot, after_snapshot FROM history WHERE document_id = ? AND sequence = ?", [id, .integer(position)]).first,
-           let metadata = row[0].data, (try? decoder.decode(String.self, from: metadata)) == group,
-           let oldInverse = row[1].data, let oldForward = row[2].data {
+           let metadata = try? seal.take(row[0], RowSeal.history("commands", before.id.uuidString, position)),
+           (try? decoder.decode(String.self, from: metadata)) == group,
+           let oldInverse = try? seal.take(row[1], RowSeal.history("before_snapshot", before.id.uuidString, position)),
+           let oldForward = try? seal.take(row[2], RowSeal.history("after_snapshot", before.id.uuidString, position)) {
             inverse.edits += try decoder.decode(DocumentDelta.self, from: oldInverse).edits
             forward.edits = try decoder.decode(DocumentDelta.self, from: oldForward).edits + forward.edits
             sequence = position
         }
         try db.execute("DELETE FROM history WHERE document_id = ? AND sequence >= ?", [id, .integer(sequence)])
+        let document = before.id.uuidString
         try db.execute("INSERT INTO history VALUES (?, ?, ?, ?, ?)", [id, .integer(sequence),
-            .blob(try encoder.encode(group)), .blob(try encoder.encode(inverse)), .blob(try encoder.encode(forward))])
+            try seal.put(try encoder.encode(group), RowSeal.history("commands", document, sequence)),
+            try seal.put(try encoder.encode(inverse), RowSeal.history("before_snapshot", document, sequence)),
+            try seal.put(try encoder.encode(forward), RowSeal.history("after_snapshot", document, sequence))])
         try db.execute("UPDATE documents SET history_cursor = ? WHERE id = ?", [.integer(sequence), id])
         try db.execute("DELETE FROM history WHERE document_id = ? AND sequence <= ?", [id, .integer(sequence - Int64(limit))])
         try enforceByteBudget(db, id: id, newest: sequence, byteLimit: byteLimit)
@@ -62,7 +67,7 @@ enum HistoryStore {
         }
     }
 
-    static func restore(_ db: SQLiteConnection, document: CanvasDocument, undo: Bool) throws -> CanvasDocument {
+    static func restore(_ db: SQLiteConnection, seal: RowSeal = RowSeal(sealer: nil), document: CanvasDocument, undo: Bool) throws -> CanvasDocument {
         let id = document.id
         let position = try cursor(db, id: id)
         let column = undo ? "before_snapshot" : "after_snapshot"
@@ -72,7 +77,7 @@ enum HistoryStore {
                                       [.text(id.uuidString), .integer(target)]).first else {
             throw undo ? DocumentError.nothingToUndo : DocumentError.nothingToRedo
         }
-        guard let data = row[0].data else { throw PersistenceError.corruptData("Invalid history row") }
+        let data = try seal.take(row[0], RowSeal.history(column, id.uuidString, target))
         let restored = try JSONDecoder().decode(DocumentDelta.self, from: data).applying(to: document)
         try db.execute("UPDATE documents SET history_cursor = ? WHERE id = ?",
                        [.integer(undo ? target - 1 : target), .text(id.uuidString)])

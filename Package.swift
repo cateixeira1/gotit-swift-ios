@@ -10,7 +10,12 @@ let package = Package(
         .library(name: "GotItCanvas", targets: ["GotItCanvas"]),
         .library(name: "GotItCanvasUI", targets: ["GotItCanvasUI"]),
         .library(name: "GotItDocx", targets: ["GotItDocx"]),
-        .library(name: "GotItPDF", targets: ["GotItPDF"])
+        .library(name: "GotItPDF", targets: ["GotItPDF"]),
+        .library(name: "GotItVault", targets: ["GotItVault"])
+    ],
+    dependencies: [
+        // CryptoKit's API on Linux, where the tests run (on Apple platforms the vault uses CryptoKit itself).
+        .package(url: "https://github.com/apple/swift-crypto.git", "3.10.0"..<"4.0.0")
     ],
     targets: [
         .systemLibrary(name: "CSQLite", pkgConfig: "sqlite3", providers: [.apt(["libsqlite3-dev"])]),
@@ -22,10 +27,15 @@ let package = Package(
         .target(name: "GotItDocx", dependencies: ["GotItDomain"]),
         // PDF with a password (AES-256, revision 6): Swift alone, so it is tested on Linux too.
         .target(name: "GotItPDF"),
+        // Argon2id (reference C code, CC0/Apache 2.0), for the vault's password: the same as Windows and Prumo.
+        .target(name: "CArgon2", exclude: ["LICENSE", "README.md"], cSettings: [.define("ARGON2_NO_THREADS")]),
+        // The vault ("cofre-gotit" v1): the same files as Got It! for Windows (docs/cofre-gotit-v1.md there).
+        .target(name: "GotItVault", dependencies: ["CArgon2", .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.linux]))]),
         .testTarget(name: "GotItDomainTests", dependencies: ["GotItDomain"]),
         .testTarget(name: "GotItPersistenceTests", dependencies: ["GotItPersistence", "CSQLite"]),
         .testTarget(name: "GotItCanvasTests", dependencies: ["GotItCanvas"]),
         .testTarget(name: "GotItDocxTests", dependencies: ["GotItDocx", "GotItDomain"], resources: [.copy("Fixtures")]),
-        .testTarget(name: "GotItPDFTests", dependencies: ["GotItPDF"])
+        .testTarget(name: "GotItPDFTests", dependencies: ["GotItPDF"]),
+        .testTarget(name: "GotItVaultTests", dependencies: ["GotItVault"], resources: [.copy("CofreV1")])
     ]
 )

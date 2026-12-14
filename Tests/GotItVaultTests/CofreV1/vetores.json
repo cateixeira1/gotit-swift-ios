@@ -1,0 +1,22 @@
+{
+ "password": "senha do cofre 2026 teste",
+ "recovery": "OVKC-AVBS-KE3U-BYLE-WHFI-ERO2-VXPH-MWE6-3MUH",
+ "exemplo_sha256": "1d601eb37364dafa2d7b9e1b8d8ba23bdc0e9816e9685cfe753f0d71e8cbe97e",
+ "grande_size": 1060921,
+ "grande_sha256": "e40a8a30449b3683ccd93d09f9677bdeb0382b29d6ec2d31aebacb7ba522a7b7",
+ "values": {
+  "documents/json/abc": "{\"title\":\"Contrato\",\"texto\":\"çãé\"}",
+  "folders/name/x1": "Pasta do Caio"
+ },
+ "sealed_values": {
+  "documents/json/abc": "R0lSMRkX1h+D+SnWzPidTDYNa23S0XDa/9DouC55OnKOvXJdG6wMC3puBuGz13TX+rAzpEfaHe4IZFSJDWnPxi1KN1M1",
+  "folders/name/x1": "R0lSMX7yGmuy4Maowqu/PqfocMV/2BQ0hO62Ke8Kit7jDP5+fSZvxA5c0asp"
+ },
+ "blob_aad": "semantic/vector/1",
+ "blob": "R0lSMe4BONn0LHMnUcWEnIDFSjyzJozcgny4ZM/+7TkUGFlCTu2YA8U=",
+ "blob_plain_hex": "000162696e6172696f",
+ "local": "R0lMMdCINYySqIfKeQHpulUbpDL/tCpcMmWfQcV5XH8sqY4q+usb",
+ "local_plain": "PNGDATA",
+ "asset_digest": "1d601eb37364dafa2d7b9e1b8d8ba23bdc0e9816e9685cfe753f0d71e8cbe97e",
+ "asset_name": "5cdfc8691cc1e2f31fdbc6f874559c2511f4650143369e2e85ef6a0b461f9691"
+}

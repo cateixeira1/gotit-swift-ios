@@ -13,6 +13,15 @@ public struct PendingEdit: Codable, Equatable, Sendable {
     }
 }
 
+/// Seals each line of the journal when the library is in the vault (the vault's local key).
+public struct LineSealer: Sendable {
+    public let seal: @Sendable (Data) throws -> Data
+    public let open: @Sendable (Data) throws -> Data
+    public init(seal: @escaping @Sendable (Data) throws -> Data, open: @escaping @Sendable (Data) throws -> Data) {
+        self.seal = seal; self.open = open
+    }
+}
+
 /// Host-owned write-ahead queue for edits that are on screen but not yet committed to SQLite.
 ///
 /// Append an edit before showing it and remove it after SQLite commits it. The file is an
@@ -29,9 +38,12 @@ public struct PendingEdit: Codable, Equatable, Sendable {
     }
     public let url: URL
     public private(set) var entries: [PendingEdit]
+    /// In the vault each line is the sealed record, in Base64.
+    private let sealer: LineSealer?
 
-    public init(url: URL) throws {
+    public init(url: URL, sealer: LineSealer? = nil) throws {
         self.url = url
+        self.sealer = sealer
         entries = []
         guard FileManager.default.fileExists(atPath: url.path) else { return }
         let data = try Data(contentsOf: url)
@@ -43,7 +55,12 @@ public struct PendingEdit: Codable, Equatable, Sendable {
         var pending: [PendingEdit] = []
         for line in lines {
             guard !line.isEmpty else { continue }
-            let record = try JSONDecoder().decode(Record.self, from: Data(line))
+            var bytes = Data(line)
+            if let sealer {
+                guard let sealed = Data(base64Encoded: bytes) else { throw DocumentError.invalid("Unsealed journal record") }
+                bytes = try sealer.open(sealed)
+            }
+            let record = try JSONDecoder().decode(Record.self, from: bytes)
             if let edit = record.edit { pending.append(edit) }
             else if let done = record.done { pending.removeAll { $0.id == done } }
             else { throw DocumentError.invalid("Empty journal record") }
@@ -104,6 +121,7 @@ public struct PendingEdit: Codable, Equatable, Sendable {
 
     private func write(_ record: Record) throws {
         var line = try JSONEncoder().encode(record)
+        if let sealer { line = try sealer.seal(line).base64EncodedData() }
         line.append(UInt8(ascii: "\n"))
         if !FileManager.default.fileExists(atPath: url.path) {
             try line.write(to: url, options: .atomic)

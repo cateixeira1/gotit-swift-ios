@@ -130,3 +130,18 @@ private func contains(_ data: Data, _ words: String) -> Bool { data.range(of: Da
     #expect(try await store.search("origem").isEmpty)
     try await store.close()
 }
+
+@Test @MainActor func journalLinesAreSealedInTheVault() throws {
+    let fixture = try Fixture(); defer { fixture.clean() }
+    let url = fixture.directory.appendingPathComponent("pending.jsonl")
+    let vault = FakeSealer(vaultID: "0123456789abcdef0123456789abcdef")
+    let sealer = LineSealer(seal: { try vault.seal($0, aad: "journal") }, open: { try vault.open($0, aad: "journal") })
+    let journal = try PendingEditJournal(url: url, sealer: sealer)
+    let edit = PendingEdit(documentID: UUID(), expectedRevision: 1, commands: [.rename("Título sigiloso")])
+    try journal.append(edit)
+    #expect(!contains(try Data(contentsOf: url), "sigiloso"))
+    #expect(try PendingEditJournal(url: url, sealer: sealer).entries == [edit])
+    #expect(throws: (any Error).self) { try PendingEditJournal(url: url) }
+    let other = FakeSealer(vaultID: String(repeating: "f", count: 32))
+    #expect(throws: (any Error).self) { try PendingEditJournal(url: url, sealer: LineSealer(seal: { try other.seal($0, aad: "journal") }, open: { try other.open($0, aad: "journal") })) }
+}

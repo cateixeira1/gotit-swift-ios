@@ -26,6 +26,7 @@ targets:
         INFOPLIST_KEY_UILaunchStoryboardName: LaunchScreen
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_KEY_NSMicrophoneUsageDescription: "O Got It! usa o microfone para gravar áudios nos seus documentos e notas."
+        INFOPLIST_KEY_NSFaceIDUsageDescription: "O Got It! usa o Face ID para destrancar o cofre dos seus documentos e notas."
         INFOPLIST_KEY_NSSpeechRecognitionUsageDescription: "O Got It! transcreve no próprio aparelho os áudios dos seus documentos e notas."
         # Arquivos › No meu iPhone › Got It!: only "Originais do Word" lives there (the notes are in Application Support).
         INFOPLIST_KEY_UIFileSharingEnabled: YES
@@ -44,6 +45,8 @@ targets:
         product: GotItDocx
       - package: GotIt
         product: GotItPDF
+      - package: GotIt
+        product: GotItVault
       # LiteRT-LM ships for iPhone/iPad and their Simulator only: not linked into Mac Catalyst
       # (the code checks `canImport(LiteRTLM)`; there the search by meaning is not offered).
       - package: LiteRTLM
@@ -70,6 +73,8 @@ targets:
         product: GotItDocx
       - package: GotIt
         product: GotItPDF
+      - package: GotIt
+        product: GotItVault
   GotItAppUITests:
     type: bundle.ui-testing
     platform: iOS

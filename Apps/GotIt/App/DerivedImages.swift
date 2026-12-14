@@ -47,9 +47,19 @@ enum DerivedImages {
     /// at most `displayPixels` on its longest side (rotated upright).
     static func picture(_ hash: String, original: URL, in folder: URL? = DerivedImages.folder) -> UIImage? {
         guard let source = CGImageSourceCreateWithURL(original as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary) else { return nil }
+        let bytes = (try? original.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? .max
+        return picture(hash, source: source, bytes: bytes, in: folder)
+    }
+
+    /// The same for a picture read into memory (a picture of the vault, never written to disk decrypted).
+    static func picture(_ hash: String, data: Data, in folder: URL? = DerivedImages.folder) -> UIImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary) else { return nil }
+        return picture(hash, source: source, bytes: data.count, in: folder)
+    }
+
+    private static func picture(_ hash: String, source: CGImageSource, bytes: Int, in folder: URL?) -> UIImage? {
         let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
         let width = properties?[kCGImagePropertyPixelWidth] as? Int ?? 0, height = properties?[kCGImagePropertyPixelHeight] as? Int ?? 0
-        let bytes = (try? original.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? .max
         let upright = (properties?[kCGImagePropertyOrientation] as? Int ?? 1) == 1
         if max(width, height) <= displayPixels, bytes <= directBytes, upright,
            let image = CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary) {
@@ -72,23 +82,29 @@ enum DerivedImages {
         for role in Role.allCases { if let url = url(hash, role, in: folder) { try? FileManager.default.removeItem(at: url) } }
     }
 
+    /// In the vault the copies are sealed (`LocalSeal`); a copy made before it is not used.
     private static func decode(_ url: URL) -> CGImage? {
-        guard FileManager.default.fileExists(atPath: url.path),
-              let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        guard let data = LocalSeal.read(url, .pictures),
+              let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
         return CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
     }
 
     /// JPEG for opaque pictures, PNG where there is transparency (stickers, cut-out photos).
-    /// Written to a temporary file and moved, so a half-written copy is never read.
+    /// Written whole (atomically), so a half-written copy is never read; sealed in the vault.
     private static func write(_ image: CGImage, opaque: Bool?, to url: URL) {
         let noAlpha: Set<CGImageAlphaInfo> = [.none, .noneSkipFirst, .noneSkipLast]
         let type = (opaque ?? noAlpha.contains(image.alphaInfo)) ? UTType.jpeg : UTType.png
-        let temporary = url.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
-        guard let destination = CGImageDestinationCreateWithURL(temporary as CFURL, type.identifier as CFString, 1, nil) else { return }
+        let data = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(data as CFMutableData, type.identifier as CFString, 1, nil) else { return }
         CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: 0.85] as CFDictionary)
-        guard CGImageDestinationFinalize(destination) else { try? FileManager.default.removeItem(at: temporary); return }
-        try? FileManager.default.removeItem(at: url)
-        do { try FileManager.default.moveItem(at: temporary, to: url) } catch { try? FileManager.default.removeItem(at: temporary) }
+        guard CGImageDestinationFinalize(destination) else { return }
+        try? LocalSeal.write(data as Data, to: url, .pictures)
+    }
+
+    /// Every copy (the library went into the vault or came out of it: they are made again).
+    static func removeAll(in folder: URL? = DerivedImages.folder) {
+        guard let folder, let names = try? FileManager.default.contentsOfDirectory(atPath: folder.path) else { return }
+        for name in names { try? FileManager.default.removeItem(at: folder.appendingPathComponent(name)) }
     }
 }
 
@@ -113,14 +129,19 @@ enum PreviewCache {
     }
 
     static func load(_ id: UUID, revision: Int64, in folder: URL? = PreviewCache.folder) -> UIImage? {
-        guard let url = url(id, revision: revision, in: folder), let data = try? Data(contentsOf: url) else { return nil }
+        guard let url = url(id, revision: revision, in: folder), let data = LocalSeal.read(url, .thumbnails) else { return nil }
         return UIImage(data: data)
     }
 
     static func store(_ image: UIImage, id: UUID, revision: Int64, in folder: URL? = PreviewCache.folder) {
         guard let url = url(id, revision: revision, in: folder), let data = image.pngData() else { return }
-        try? data.write(to: url, options: .atomic)
+        try? LocalSeal.write(data, to: url, .thumbnails)
         remove(id, keeping: url.lastPathComponent, in: folder)
+    }
+
+    static func removeAll(in folder: URL? = PreviewCache.folder) {
+        guard let folder, let names = try? FileManager.default.contentsOfDirectory(atPath: folder.path) else { return }
+        for name in names { try? FileManager.default.removeItem(at: folder.appendingPathComponent(name)) }
     }
 
     /// Removes the note's thumbnails (all of them, or all but `keeping`).

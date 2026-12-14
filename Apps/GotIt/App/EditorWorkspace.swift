@@ -43,7 +43,7 @@ struct EditorWorkspace: View {
     @AppStorage("handwritingFont") private var handwritingFont = HandwritingFonts.defaultFont
     @State private var importingFont = false
     @State private var reader: PDFTarget?
-    private struct PDFTarget: Identifiable { var id: UUID; var documentID: UUID; var url: URL }
+    private struct PDFTarget: Identifiable { var id: UUID; var documentID: UUID; var source: PDFReaderSource }
     @State private var photo: PhotosPickerItem?
     @AppStorage("lastTextColor") private var lastTextColor = "#111827"
     /// The highlighter's colour (also for dragging with the right button), neon yellow at first.
@@ -123,7 +123,7 @@ struct EditorWorkspace: View {
                         current: document.pages.first { $0.id == pageID }?.paper?.style ?? document.canvas.paper)
         }
         .sheet(item: $reader) { target in
-            PDFReader(url: target.url) { data in try model.savePDF(data, blockID: target.id, documentID: target.documentID) }
+            PDFReader(source: target.source) { data in try model.savePDF(data, blockID: target.id, documentID: target.documentID) }
         }
         .photosPicker(isPresented: $showPhotos, selection: $photo, matching: pickingVideo ? .videos : .images)
         .onChange(of: photo) { _, item in
@@ -276,8 +276,8 @@ struct EditorWorkspace: View {
             onBackspaceAtStart: { id, group in model.backspaceAcrossFragments(id, group: group) },
             onCommands: { model.enqueue($0, pageID: targetPage, documentID: targetDocument) },
             onOpenPDF: { id in
-                if let block = document.blocks.first(where: { $0.id == id }), let hash = block.content.assetHash, let url = model.assetURL(hash) {
-                    reader = .init(id: id, documentID: targetDocument, url: url)
+                if let block = document.blocks.first(where: { $0.id == id }), let hash = block.content.assetHash, let source = model.pdfSource(hash) {
+                    reader = .init(id: id, documentID: targetDocument, source: source)
                 }
             },
             // From a Teia card or a link in a note: "back" returns here.

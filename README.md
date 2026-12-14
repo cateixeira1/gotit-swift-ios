@@ -25,7 +25,11 @@ swift test
 No Xcode, abra `Package.swift`. Os produtos são `GotItDomain` e
 `GotItPersistence`, `GotItCanvas`, `GotItCanvasUI`, `GotItDocx` e `GotItPDF`
 (PDF com senha: criptografia padrão de PDF com AES-256, revisão 6, feita em Swift porque o PDFKit só grava
-40/128 bits; testada no Linux e conferida contra o qpdf). O workflow está configurado
+40/128 bits; testada no Linux e conferida contra o qpdf) e `GotItVault` (o cofre "cofre-gotit v1", o mesmo
+formato do Got It! para Windows: Argon2id, AES-256-GCM, mídias `.gotitc`; testado contra arquivos feitos
+pelo Windows). Com o cofre ligado, o `SQLiteStore` sela cada campo das notas (aad tabela/coluna/linha), as
+mídias vão para `assets/<HMAC>.gotitc` e a busca, as ligações e a busca por significado ficam só na
+memória. O workflow está configurado
 para testar Linux/macOS e compilar o adaptador/aplicativo para iOS Simulator.
 
 O aplicativo está em [Apps/GotIt](Apps/GotIt/README.md), com configuração iPhone/iPad e Mac Catalyst.

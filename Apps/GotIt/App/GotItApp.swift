@@ -10,6 +10,7 @@ import GotItDomain
 import GotItPersistence
 import GotItCanvas
 import GotItCanvasUI
+import GotItVault
 
 @main
 struct GotItAppApp: App {
@@ -17,10 +18,11 @@ struct GotItAppApp: App {
     @Environment(\.scenePhase) private var scenePhase
     init() { _ = TemporaryFiles.launch }
     var body: some Scene {
-        WindowGroup { AppScreen(model: model).task { await model.start() } }
+        WindowGroup { RootView(model: model) }
             .onChange(of: scenePhase) { _, phase in
                 model.semantic.setActive(phase == .active)
                 model.assistant.setActive(phase == .active)
+                model.sceneChanged(phase)
             }
     }
 }
@@ -30,39 +32,53 @@ final class AppModel {
     var document: CanvasDocument?
     var selectedPageID: UUID?
     var summaries: [DocumentSummary] = []
-    private var previewRevisions: [UUID: Int64] = [:]
-    private var lastPreviewTime = Date.distantPast
+    var previewRevisions: [UUID: Int64] = [:]
+    var lastPreviewTime = Date.distantPast
     var noteMetadata: [UUID: NoteCardPresentation] = [:]
     /// Teias a note was opened from, most recent last: "back" returns there before the list.
     var returnStack: [UUID] = []
     var error: String?
     var isSaving = false
     var writeFailed = false
-    private(set) var store: SQLiteStore?
-    private var directory: URL?
+    var store: SQLiteStore?
+    var directory: URL?
+    /// The vault of the library (nil: the library is not in the vault). Cofre-gotit v1, the same as on Windows.
+    var vault: GotItVault?
+    /// The vault is on and locked: nothing of the library is in memory or on screen.
+    var isLocked = false
+    /// What the vault is doing (the library going into it or out of it), shown over everything.
+    var vaultWork: String?
+    /// The media files of the library (sealed in the vault).
+    var files: LibraryFiles?
+    /// Players of sealed audio and video, kept while their asset may be used.
+    var mediaLoaders: [String: SealedMediaLoader] = [:]
+    /// When the app left the screen (the vault locks after the time chosen in Ajustes › Cofre).
+    var leftAt: Date?
+    /// The vault is about to lock: the screen is covered already.
+    var lockingSoon = false
     /// Edits on screen that SQLite has not committed yet, in order.
-    private var pending: [PendingEdit] = []
+    var pending: [PendingEdit] = []
     /// Write-ahead copy of `pending` on disk, replayed at the next start if the app is closed or
     /// killed first. Without it (unreadable or unwritable file) editing goes on, unprotected.
-    private var journal: PendingEditJournal?
+    var journal: PendingEditJournal?
     private var journalWarned = false
     /// Committed edits whose receipts can be dropped once the queue is empty.
-    private var committedOperations: [UUID] = []
+    var committedOperations: [UUID] = []
     #if DEBUG
     /// UI tests: never commit, to check what a killed app recovers.
     private var holdSaves = false
     #endif
-    private var nextAssetCleanup = Date.distantPast
+    var nextAssetCleanup = Date.distantPast
     /// Pictures kept for headers and footers and the header and footer of every new document.
-    private(set) var bandLibrary = BandLibrary()
-    private let images = NSCache<NSString, UIImage>()
+    var bandLibrary = BandLibrary()
+    let images = NSCache<NSString, UIImage>()
     /// Search by meaning (optional, model downloaded on request).
     let semantic = SemanticSearch()
     /// Gemma 4 E2B on the device (optional, model downloaded on request).
     let assistant = Assistant()
 
     func start() async {
-        guard store == nil else { return }
+        guard store == nil, directory == nil else { return }
         registerFonts()
         images.totalCostLimit = 64 * 1024 * 1024; images.countLimit = 48
         do {
@@ -80,18 +96,40 @@ final class AppModel {
             DataProtection.protectExistingFiles(in: [root] + [DerivedImages.folder, PreviewCache.folder].compactMap { $0 })
             TemporaryFiles.removeLeftovers()
             directory = root
-            loadBandLibrary()
-            let repository = try SQLiteStore(url: root.appendingPathComponent("notes.sqlite"))
-            store = repository
-            await recoverPendingEdits(root: root, store: repository)
-            semantic.attach(repository)
-            try await collectUnusedAssets()
-            try await refresh()
-            #if DEBUG
-            if ProcessInfo.processInfo.arguments.contains("--demo-writing"), activeSummaries.isEmpty { await seedWritingDemo() }
-            #endif
-            await openOnLaunch()
+            // In the vault nothing is read before the password (or Face ID).
+            if GotItVault.exists(in: root) {
+                vault = try GotItVault.load(GotItVault.keyfileURL(in: root))
+                isLocked = true
+                return
+            }
+            try await openLibrary()
         } catch { self.error = String(describing: error) }
+    }
+
+    /// Opens the notes: at start outside the vault, or after the vault was unlocked.
+    func openLibrary() async throws {
+        guard let root = directory else { return }
+        // Going into the vault or out of it may have been cut short (the app was closed): it goes on.
+        if let opening = vault, opening.isUnlocked {
+            LocalSeal.vault = opening
+            try await finishVaultWork(opening)
+        }
+        // Out of the vault now, if it was leaving it.
+        let unlocked = vault.flatMap { $0.isUnlocked ? $0 : nil }
+        LocalSeal.vault = unlocked
+        files = LibraryFiles(folder: root.appendingPathComponent("assets"), vault: unlocked)
+        loadBandLibrary()
+        let repository = try SQLiteStore(url: root.appendingPathComponent("notes.sqlite"), sealer: unlocked.map { VaultSealer(vault: $0) })
+        store = repository
+        isLocked = false
+        await recoverPendingEdits(root: root, store: repository)
+        semantic.attach(repository)
+        try await collectUnusedAssets()
+        try await refresh()
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--demo-writing"), activeSummaries.isEmpty { await seedWritingDemo() }
+        #endif
+        await openOnLaunch()
     }
 
     /// What the app shows when it opens (Ajustes › Ao abrir o app).
@@ -152,12 +190,13 @@ final class AppModel {
     private func recoverPendingEdits(root: URL, store: SQLiteStore) async {
         let url = root.appendingPathComponent("pending-edits.jsonl")
         let opened: PendingEditJournal
-        do { opened = try PendingEditJournal(url: url) }
+        let sealer = LocalSeal.vault.map(LocalSeal.journalSealer)
+        do { opened = try PendingEditJournal(url: url, sealer: sealer) }
         catch {
             let kept = root.appendingPathComponent("pending-edits-unreadable-\(Int(Date().timeIntervalSince1970)).jsonl")
             try? FileManager.default.moveItem(at: url, to: kept)
             self.error = "A fila de recuperação estava ilegível e foi guardada à parte (\(kept.lastPathComponent)). As edições novas são salvas normalmente."
-            guard let fresh = try? PendingEditJournal(url: url) else { return }
+            guard let fresh = try? PendingEditJournal(url: url, sealer: sealer) else { return }
             opened = fresh
         }
         journal = opened
@@ -411,7 +450,7 @@ final class AppModel {
     }
 
     /// Where to take the caret once a note opened from the search results is on screen.
-    private var reveal: (blockID: UUID, query: String)?
+    var reveal: (blockID: UUID, query: String)?
     /// Changes when a found place should be shown (the editor then calls `takeRevealFocus`).
     var revealRequest = 0
 
@@ -739,22 +778,16 @@ final class AppModel {
 
     // A grace period protects files being imported while an awaited database read yields.
     // Startup and idle checkpoints reclaim orphans left by crashes or evicted history.
-    private func collectUnusedAssets() async throws {
-        guard let store, let directory, Date() >= nextAssetCleanup else { return }
+    func collectUnusedAssets() async throws {
+        guard let store, let files, Date() >= nextAssetCleanup else { return }
         nextAssetCleanup = Date().addingTimeInterval(300)
-        let root = directory.appendingPathComponent("assets")
-        let candidates = try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: [.contentModificationDateKey])
-            .filter { url in
-                let name = url.lastPathComponent
-                return name.count == 64 && name.allSatisfy { $0.isHexDigit } &&
-                    ((try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantFuture) < Date().addingTimeInterval(-86400)
-            }
-        guard !candidates.isEmpty else { return }
         let retained = try await store.retainedAssetHashes().union(bandLibrary.retainedHashes)
-        for url in candidates where !retained.contains(url.lastPathComponent) {
-            try FileManager.default.removeItem(at: url); images.removeObject(forKey: url.lastPathComponent as NSString)
-            DerivedImages.remove(url.lastPathComponent)
-        }
+        // Sealed files are named by an HMAC: the media of the open note are the ones that can be named back.
+        let known = Set(document?.assets.map(\.hash) ?? [])
+        let removed = try await Task.detached(priority: .utility) {
+            try files.removeUnused(retained: retained, known: known, before: Date().addingTimeInterval(-86400))
+        }.value
+        for hash in removed { images.removeObject(forKey: hash as NSString); DerivedImages.remove(hash) }
     }
 
     func history(undo: Bool) async {
@@ -769,11 +802,22 @@ final class AppModel {
     /// first page come from smaller copies kept in Caches (`DerivedImages`), made the first time.
     func image(_ hash: String) -> UIImage? {
         if let cached = images.object(forKey: hash as NSString) { return cached }
-        guard let url = assetURL(hash), FileManager.default.fileExists(atPath: url.path) else { return nil }
+        guard let files, let url = files.file(hash) else { return nil }
         let type = document?.assets.first(where: { $0.hash == hash })?.mediaType
         let made: UIImage?
+        // A sealed file is read into memory: nothing of the vault is written to disk decrypted.
+        let sealed = files.isSealed(url)
         if type?.hasPrefix("audio/") == true { return nil }
         else if type?.hasPrefix("video/") == true { made = DerivedImages.image(hash, role: .poster) { poster(hash)?.cgImage } }
+        else if sealed {
+            guard let data = try? files.data(hash) else { return nil }
+            if type == "application/pdf" || (type == nil && data.starts(with: Data("%PDF-".utf8))) {
+                made = DerivedImages.image(hash, role: .pdfPage) {
+                    guard let pdf = PDFDocument(data: data), let page = pdf.page(at: 0) else { return nil }
+                    return page.thumbnail(of: CGSize(width: 600, height: 850), for: .mediaBox).cgImage
+                }
+            } else { made = DerivedImages.picture(hash, data: data) }
+        }
         else if type == "application/pdf" || (type == nil && Self.looksLikePDF(url)) {
             made = DerivedImages.image(hash, role: .pdfPage) {
                 guard let pdf = PDFDocument(url: url), let page = pdf.page(at: 0) else { return nil }
@@ -876,7 +920,12 @@ final class AppModel {
         return editText(merge.replacement, group: group, selection: NSRange(location: merge.caret, length: 0))
     }
 
-    func assetURL(_ hash: String) -> URL? { directory?.appendingPathComponent("assets").appendingPathComponent(hash) }
+    /// The PDF of a block for the reader: from its file outside the vault, from memory inside it.
+    func pdfSource(_ hash: String) -> PDFReaderSource? {
+        guard let files, let url = files.file(hash) else { return nil }
+        if files.isSealed(url) { return (try? files.data(hash)).map(PDFReaderSource.memory) }
+        return .file(url)
+    }
 
     func savePDF(_ data: Data, blockID: UUID, documentID: UUID) throws {
         guard !writeFailed, let document, document.id == documentID,
@@ -890,54 +939,34 @@ final class AppModel {
         enqueue(commands)
     }
 
-    func assetData(_ hash: String) -> Data? {
-        guard let directory else { return nil }
-        return try? Data(contentsOf: directory.appendingPathComponent("assets").appendingPathComponent(hash))
-    }
+    func assetData(_ hash: String) -> Data? { try? files?.data(hash) }
 
     /// Audio and video: hashed in 1 MB pieces and copied as a file, away from the main thread, so
     /// a long recording or a large video is never read into memory whole.
     private func storeAsset(file url: URL, mediaType: String) async throws -> Asset {
-        guard let directory else { throw DocumentError.invalid("Storage unavailable") }
-        let folder = directory.appendingPathComponent("assets")
-        return try await Task.detached(priority: .userInitiated) { try Self.storeFile(url, mediaType: mediaType, in: folder) }.value
+        guard let files else { throw DocumentError.invalid("Storage unavailable") }
+        return try await Task.detached(priority: .userInitiated) { try Self.storeFile(url, mediaType: mediaType, files: files) }.value
+    }
+
+    /// Hashed in pieces of 1 MB, then copied (or sealed, in the vault) beside the other media.
+    nonisolated static func storeFile(_ url: URL, mediaType: String, files: LibraryFiles) throws -> Asset {
+        let stored = try files.store(fileAt: url, ext: extensionMeta(mediaType))
+        return Asset(hash: stored.digest, mediaType: mediaType, byteCount: Int64(stored.size))
     }
 
     nonisolated static func storeFile(_ url: URL, mediaType: String, in folder: URL) throws -> Asset {
-        let hash = try sha256(of: url)
-        let destination = folder.appendingPathComponent(hash)
-        if !FileManager.default.fileExists(atPath: destination.path) {
-            // Copied beside the target and moved into place: a half-copied file never has the hash's name.
-            let temporary = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-            try FileManager.default.copyItem(at: url, to: temporary)
-            // A copy keeps the source's date; a fresh one keeps it out of the cleanup of old orphans.
-            try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: temporary.path)
-            do { try FileManager.default.moveItem(at: temporary, to: destination) }
-            catch {
-                try? FileManager.default.removeItem(at: temporary)
-                if !FileManager.default.fileExists(atPath: destination.path) { throw error }
-            }
-            // A file moved in keeps the protection it was created with, not the folder's.
-            DataProtection.protect(destination)
-        }
-        let bytes = try destination.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
-        return Asset(hash: hash, mediaType: mediaType, byteCount: Int64(bytes))
+        try storeFile(url, mediaType: mediaType, files: LibraryFiles(folder: folder, vault: nil))
     }
 
-    nonisolated static func sha256(of url: URL) throws -> String {
-        let handle = try FileHandle(forReadingFrom: url)
-        defer { try? handle.close() }
-        var hasher = SHA256()
-        while let chunk = try handle.read(upToCount: 1 << 20), !chunk.isEmpty { hasher.update(data: chunk) }
-        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    /// The extension kept in a sealed file's metadata (".png"), as Got It! for Windows does.
+    nonisolated static func extensionMeta(_ mediaType: String) -> String {
+        UTType(mimeType: mediaType)?.preferredFilenameExtension.map { "." + $0 } ?? ""
     }
 
     func storeAsset(_ data: Data, mediaType: String) throws -> Asset {
-        guard let directory else { throw DocumentError.invalid("Storage unavailable") }
-        let hash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-        let destination = directory.appendingPathComponent("assets").appendingPathComponent(hash)
-        if !FileManager.default.fileExists(atPath: destination.path) { try data.write(to: destination, options: [.atomic, .completeFileProtectionUnlessOpen]) }
-        return Asset(hash: hash, mediaType: mediaType, byteCount: Int64(data.count))
+        guard let files else { throw DocumentError.invalid("Storage unavailable") }
+        let stored = try files.store(data, ext: Self.extensionMeta(mediaType))
+        return Asset(hash: stored.digest, mediaType: mediaType, byteCount: Int64(stored.size))
     }
 
     /// Saves a page's drawing. Strokes only added since the last save become one more small part
@@ -1078,9 +1107,15 @@ final class AppModel {
 
     /// The stored file of an audio or video, read with its media type (assets are saved without extension).
     func mediaAsset(_ hash: String) -> AVURLAsset? {
-        guard let url = assetURL(hash), FileManager.default.fileExists(atPath: url.path) else { return nil }
+        guard let files, let url = files.file(hash) else { return nil }
         let type = document?.assets.first { $0.hash == hash }?.mediaType ?? "video/quicktime"
-        return AVURLAsset(url: url, options: [AVURLAssetOverrideMIMETypeKey: type])
+        guard files.isSealed(url) else { return AVURLAsset(url: url, options: [AVURLAssetOverrideMIMETypeKey: type]) }
+        // In the vault the player reads the sealed file through a loader, one block at a time.
+        if let loader = mediaLoaders[hash] { return loader.asset(name: hash + Self.extensionMeta(type)) }
+        guard let reader = try? files.reader(hash) else { return nil }
+        let loader = SealedMediaLoader(reader: reader, mediaType: type)
+        mediaLoaders[hash] = loader
+        return loader.asset(name: hash + Self.extensionMeta(type))
     }
 
     /// First frame of a video, for the block on the page.
@@ -1128,15 +1163,16 @@ final class AppModel {
     func transcribe(_ blockID: UUID, placement: TranscriptPlacement = .card) async {
         guard let document, !transcribing.contains(blockID),
               let block = document.blocks.first(where: { $0.id == blockID }), case .audio(let reference) = block.content,
-              let stored = assetURL(reference.hash) else { return }
+              let files, files.exists(reference.hash) else { return }
         transcribing.insert(blockID)
         defer { transcribing.remove(blockID) }
         let mediaType = document.assets.first { $0.hash == reference.hash }?.mediaType ?? "audio/mp4"
         let ext = UTType(mimeType: mediaType)?.preferredFilenameExtension ?? "m4a"
         let copy = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension(ext)
         do {
-            try FileManager.default.copyItem(at: stored, to: copy)
+            // Speech recognition reads a file: in the vault a decrypted copy exists only while it runs.
             defer { try? FileManager.default.removeItem(at: copy) }
+            try await Task.detached(priority: .userInitiated) { try files.reader(reference.hash).copy(to: copy) }.value
             let result = try await AudioTranscription.transcribe(copy)
             let text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { self.error = "Nenhuma fala foi reconhecida neste áudio (idioma: \(result.language))."; return }
@@ -1282,14 +1318,14 @@ final class AppModel {
 
     // MARK: Header and footer gallery
 
-    private var bandLibraryURL: URL? { directory?.appendingPathComponent(BandLibrary.fileName) }
+    var bandLibraryURL: URL? { directory?.appendingPathComponent(BandLibrary.fileName) }
 
     /// Read once at start. Pictures whose file is gone (or a file that cannot be read) are left out.
-    private func loadBandLibrary() {
-        guard let url = bandLibraryURL, let data = try? Data(contentsOf: url),
+    func loadBandLibrary() {
+        guard let url = bandLibraryURL, let data = LocalSeal.read(url, .bands),
               let decoded = try? JSONDecoder().decode(BandLibrary.self, from: data) else { return }
         var library = decoded.sanitized()
-        library.gallery.removeAll { item in assetURL(item.asset.hash).map { !FileManager.default.fileExists(atPath: $0.path) } ?? true }
+        library.gallery.removeAll { item in !(files?.exists(item.asset.hash) ?? false) }
         bandLibrary = library
     }
 
@@ -1298,7 +1334,8 @@ final class AppModel {
         guard let url = bandLibraryURL else { return }
         do {
             let data = try JSONEncoder().encode(bandLibrary)
-            try data.write(to: url, options: [.atomic, .completeFileProtectionUnlessOpen])
+            // Sealed in the vault (names and pictures of letterheads).
+            try LocalSeal.write(data, to: url, .bands)
         } catch { self.error = "Não foi possível guardar a galeria de cabeçalhos e rodapés. \(error.localizedDescription)" }
     }
 

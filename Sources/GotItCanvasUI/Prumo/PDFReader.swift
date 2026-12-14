@@ -4,7 +4,7 @@ import PDFKit
 
 /// Embedded Prumo reader: all pages, thumbnails, search, native selection and highlights.
 public struct PDFReader: View {
-    private let url: URL
+    private let source: PDFReaderSource
     private let onSave: (Data) throws -> Void
     @Environment(\.dismiss) private var dismiss
     @StateObject private var model = ReaderModel()
@@ -15,7 +15,11 @@ public struct PDFReader: View {
     @State private var error: String?
 
     public init(url: URL, onSave: @escaping (Data) throws -> Void) {
-        self.url = url; self.onSave = onSave
+        self.source = .file(url); self.onSave = onSave
+    }
+    /// From a file, or a PDF already read into memory (a PDF of the vault, never written to disk decrypted).
+    public init(source: PDFReaderSource, onSave: @escaping (Data) throws -> Void) {
+        self.source = source; self.onSave = onSave
     }
     public var body: some View {
         NavigationStack {
@@ -27,7 +31,7 @@ public struct PDFReader: View {
                     Button { model.next() } label: { Image(systemName: "chevron.down") }.disabled(model.results.isEmpty)
                 }.padding(8)
                 if model.searched { Text("\(model.results.isEmpty ? 0 : model.resultIndex + 1) / \(model.results.count) resultados").font(.caption) }
-                PDFKitView(url: url, model: model, showThumbnails: thumbnails)
+                PDFKitView(source: source, model: model, showThumbnails: thumbnails)
                 HStack {
                     Button { thumbnails.toggle() } label: { Image(systemName: "sidebar.left") }.accessibilityLabel("Miniaturas")
                     Button { model.go(toPage: model.currentPage - 1) } label: { Image(systemName: "chevron.left") }.disabled(model.currentPage <= 1)

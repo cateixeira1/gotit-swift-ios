@@ -35,6 +35,17 @@ struct AppSettingsView: View {
                 }
 
                 Section {
+                    NavigationLink {
+                        VaultSettingsView(model: model)
+                    } label: {
+                        LabeledContent { Text(model.vault == nil ? "Desligado" : "Ligado") } label: {
+                            Label("Cofre", systemImage: "lock.shield")
+                        }
+                    }
+                    .accessibilityIdentifier("vaultSettings")
+                } header: { Text("Segurança") }
+
+                Section {
                     if model.semantic.isAvailable {
                         NavigationLink {
                             SemanticSearchSettings(search: model.semantic)

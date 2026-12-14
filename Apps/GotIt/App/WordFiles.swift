@@ -189,13 +189,14 @@ enum WordLinks {
     }
 
     static func all() -> [UUID: Entry] {
-        guard let file, let data = try? Data(contentsOf: file) else { return [:] }
+        // In the vault the links are sealed too (names and places of the Word files).
+        guard let file, let data = LocalSeal.read(file, .wordLinks) else { return [:] }
         return (try? JSONDecoder().decode([UUID: Entry].self, from: data)) ?? [:]
     }
 
     static func store(_ links: [UUID: Entry]) {
         guard let file, let data = try? JSONEncoder().encode(links) else { return }
-        try? data.write(to: file, options: [.atomic, .completeFileProtectionUnlessOpen])
+        try? LocalSeal.write(data, to: file, .wordLinks)
     }
 
     static func entry(_ id: UUID) -> Entry? { all()[id] }

@@ -315,8 +315,14 @@ final class ReaderContainerView: UIView {
     }
 }
 
+/// Where the reader's PDF comes from.
+public enum PDFReaderSource {
+    case file(URL)
+    case memory(Data)
+}
+
 struct PDFKitView: UIViewRepresentable {
-    let url: URL
+    let source: PDFReaderSource
     let model: ReaderModel
     var password: String? = nil
     var showThumbnails = false
@@ -331,7 +337,7 @@ struct PDFKitView: UIViewRepresentable {
         view.autoScales = true
         view.pageShadowsEnabled = true
         view.backgroundColor = UIColor.systemBackground
-        view.document = Self.load(url, password: password)
+        view.document = Self.load(source, password: password)
         container.thumbs.pdfView = view
         model.attach(view)
         context.coordinator.token = reloadToken
@@ -344,8 +350,12 @@ struct PDFKitView: UIViewRepresentable {
     }
 
     /// Lê o PDF para a memória: o arquivo pode ser regravado (destaques) sem afetar o que está na tela.
-    static func load(_ url: URL, password: String?) -> PDFDocument? {
-        let doc = (try? Data(contentsOf: url)).flatMap { PDFDocument(data: $0) } ?? PDFDocument(url: url)
+    static func load(_ source: PDFReaderSource, password: String?) -> PDFDocument? {
+        let doc: PDFDocument?
+        switch source {
+        case .file(let url): doc = (try? Data(contentsOf: url)).flatMap { PDFDocument(data: $0) } ?? PDFDocument(url: url)
+        case .memory(let data): doc = PDFDocument(data: data)
+        }
         if let password, doc?.isLocked == true { _ = doc?.unlock(withPassword: password) }
         return doc
     }
@@ -355,7 +365,7 @@ struct PDFKitView: UIViewRepresentable {
         if context.coordinator.token != reloadToken {
             context.coordinator.token = reloadToken
             let page = container.pdfView.currentPage.flatMap { container.pdfView.document?.index(for: $0) } ?? 0
-            container.pdfView.document = Self.load(url, password: password)
+            container.pdfView.document = Self.load(source, password: password)
             if let doc = container.pdfView.document, let p = doc.page(at: min(page, max(0, doc.pageCount - 1))) {
                 container.pdfView.go(to: p)
             }

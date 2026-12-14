@@ -142,6 +142,14 @@ final class SemanticSearch {
         resume()
     }
 
+    /// The vault locked: the store is closed and nothing is read until it is attached again. In the vault
+    /// the vectors live in memory only, so they are made again after the next unlock.
+    func detach() {
+        scheduled?.cancel(); scheduled = nil
+        indexing?.cancel(); indexing = nil; generation += 1
+        store = nil
+    }
+
     /// Turns it on: downloads the model if it is not on the device, then reads the notes.
     func enable() {
         UserDefaults.standard.set(true, forKey: Self.enabledKey)

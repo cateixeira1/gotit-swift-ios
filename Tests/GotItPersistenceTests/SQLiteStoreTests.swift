@@ -983,3 +983,33 @@ private func indexAll(_ store: SQLiteStore, model: String = "fake") async throws
     #expect(try await store.searchAny([]).isEmpty)
     try await store.close()
 }
+
+@Test func notesFromTheCloudArePutInAsTheyAre() async throws {
+    let fixture = try DatabaseFixture(); defer { fixture.clean() }
+    let store = try SQLiteStore(url: fixture.url)
+    var document = CanvasDocument(title: "Da nuvem")
+    document.blocks = [CanvasBlock(layout: .init(mode: .absolute), content: .text(RichText("primeira")))]
+    document.revision = 7
+    let folder = UUID()
+    try await store.putFolder(id: folder, name: "Trabalho", createdAt: Date(timeIntervalSince1970: 1000))
+    try await store.put(document, folder: folder, trashedAt: nil)
+    #expect(try await store.load(document.id) == document)
+    #expect(try await store.listDocuments().first?.folderID == folder)
+    // Edited here, then replaced by a newer version from the cloud: the history goes.
+    let edited = try await store.execute([.rename("editada")], documentID: document.id, expectedRevision: 7)
+    #expect(try await store.historyState(documentID: document.id).canUndo)
+    var newer = document
+    newer.revision = 3
+    newer.blocks[0].content = .text(RichText("segunda"))
+    try await store.put(newer, folder: UUID(), trashedAt: nil)
+    #expect(try await store.load(document.id) == newer)
+    #expect(edited.revision == 8)
+    #expect(try await !store.historyState(documentID: document.id).canUndo)
+    #expect(try await store.search("segunda").count == 1)
+    #expect(try await store.search("primeira").isEmpty)
+    try await store.put(newer, folder: nil, trashedAt: Date(timeIntervalSince1970: 5000))
+    let summary = try #require(try await store.listDocuments().first)
+    #expect(summary.folderID == nil && summary.trashedAt == Date(timeIntervalSince1970: 5000))
+    try await store.putFolder(id: folder, name: "Outro nome", createdAt: Date())
+    #expect(try await store.listFolders().map(\.name) == ["Outro nome"])
+}

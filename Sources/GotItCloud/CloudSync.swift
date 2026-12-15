@@ -24,6 +24,7 @@ import Crypto
 /// version becomes a new note "(conflito …)". Deleted elsewhere goes to the Lixeira here. With the
 /// vault, every item is sealed (AES-256-GCM, aad "gotit-nuvem/<kind>/<id>/<stamp>") and media go as
 /// they are stored (sealed, HMAC names); a sealed cloud folder never takes anything in the clear.
+@MainActor
 public final class CloudSync {
     public static let folderName = "Got It"
     static let format = "gotit-nuvem"
@@ -165,7 +166,7 @@ public final class CloudSync {
 
     /// One complete round. A locked vault must be unlocked first (the caller does not run then).
     @discardableResult
-    public func run() throws -> Result {
+    public func run() async throws -> Result {
         var res = Result()
         rejected = []
         defer { saveState() }
@@ -189,16 +190,16 @@ public final class CloudSync {
             try writeManifest(vault: vault.vaultID, converting: true)     // devices without the vault stop here
             try disk.write(try vault.keyfileData(), to: cloudKeyfile)
         }
-        try pushGone(&res)
-        try pass(.folder, &res, allowPlain: allowPlain)
-        try pass(.note, &res, allowPlain: allowPlain)
-        if res.conflicts > 0 { try pass(.note, &res, allowPlain: allowPlain) }   // the conflict copies go now too
+        try await pushGone(&res)
+        try await pass(.folder, &res, allowPlain: allowPlain)
+        try await pass(.note, &res, allowPlain: allowPlain)
+        if res.conflicts > 0 { try await pass(.note, &res, allowPlain: allowPlain) }   // the conflict copies go now too
         if folderState == .seal, let vault {
-            try sealCloud(&res)
+            try await sealCloud(&res)
             try writeManifest(vault: vault.vaultID)
             res.sealedNow = true
         }
-        try mediaRound(&res)
+        try await mediaRound(&res)
         if let vault {
             pushKeyfile()
             state.sealed = SyncState.Sealed(root: rootKey, vault: vault.vaultID)   // from now on, never in the clear
@@ -217,22 +218,22 @@ public final class CloudSync {
 
     struct Local { var sig: String; var note: CloudNote?; var folder: CloudFolder? }
 
-    func local(_ kind: Kind) throws -> [String: Local] {
+    func local(_ kind: Kind) async throws -> [String: Local] {
         var out: [String: Local] = [:]
         switch kind {
         case .note:
-            for n in try library.cloudNotes() {
+            for n in try await library.cloudNotes() {
                 out[n.id] = Local(sig: Self.signature([n.kind, n.updated, String(n.revision), n.folderID, n.trashedAt]), note: n)
             }
         case .folder:
-            for f in try library.cloudFolders() {
+            for f in try await library.cloudFolders() {
                 out[f.id] = Local(sig: Self.signature([f.parentID, f.name]), folder: f)
             }
         }
         return out
     }
 
-    func localSig(_ kind: Kind, _ id: String) throws -> String? { try local(kind)[id]?.sig }
+    func localSig(_ kind: Kind, _ id: String) async throws -> String? { try await local(kind)[id]?.sig }
 
     func directory(_ kind: Kind) -> URL { root.appendingPathComponent(kind == .note ? Self.notes : Self.folders) }
     func path(_ kind: Kind, _ id: String) -> URL { directory(kind).appendingPathComponent(id + ".json") }
@@ -344,27 +345,27 @@ public final class CloudSync {
 
     func known(_ kind: Kind, _ id: String) -> SyncState.Known? { state.items[SyncState.key(kind, id)] }
 
-    func itemData(_ kind: Kind, _ id: String) throws -> [String: Any] {
+    func itemData(_ kind: Kind, _ id: String) async throws -> [String: Any] {
         switch kind {
-        case .note: return try library.cloudNoteData(id)
+        case .note: return try await library.cloudNoteData(id)
         case .folder:
-            guard let f = try library.cloudFolders().first(where: { $0.id == id }) else { throw Failure.message("Pasta não encontrada.") }
+            guard let f = try await library.cloudFolders().first(where: { $0.id == id }) else { throw Failure.message("Pasta não encontrada.") }
             return ["name": f.name, "parent_id": f.parentID ?? NSNull(), "created": f.created]
         }
     }
 
-    func upload(_ kind: Kind, _ id: String, stamp: String, _ res: inout Result) throws {
-        let data = try itemData(kind, id)
+    func upload(_ kind: Kind, _ id: String, stamp: String, _ res: inout Result) async throws {
+        let data = try await itemData(kind, id)
         let csig = try writeItem(kind, id, stamp: stamp, data: data)
-        remember(kind, id, localSig: try localSig(kind, id) ?? "gone", stamp: stamp, cloudSig: csig)
+        remember(kind, id, localSig: try await localSig(kind, id) ?? "gone", stamp: stamp, cloudSig: csig)
         res.sent += 1
-        if kind == .note { for digest in try library.cloudMedia(of: id) { try sendMedia(digest, &res) } }
+        if kind == .note { for digest in try await library.cloudMedia(of: id) { try await sendMedia(digest, &res) } }
     }
 
     /// Deleted here (no longer in the library, known from an earlier round): the cloud gets a notice.
-    func pushGone(_ res: inout Result) throws {
+    func pushGone(_ res: inout Result) async throws {
         for kind in [Kind.folder, .note] {
-            let here = try local(kind)
+            let here = try await local(kind)
             for (key, k) in state.items where key.hasPrefix(kind.rawValue + "/") && k.localSig != "gone" {
                 let id = String(key.dropFirst(kind.rawValue.count + 1))
                 guard here[id] == nil else { continue }
@@ -379,8 +380,8 @@ public final class CloudSync {
         }
     }
 
-    func pass(_ kind: Kind, _ res: inout Result, allowPlain: Bool) throws {
-        let localItems = try local(kind)
+    func pass(_ kind: Kind, _ res: inout Result, allowPlain: Bool) async throws {
+        let localItems = try await local(kind)
         let cloudItems = try cloud(kind)
         var parents: [String: String?] = [:]
         for id in Set(localItems.keys).union(cloudItems.keys).sorted() {
@@ -405,32 +406,32 @@ public final class CloudSync {
             }
             if !localChanged && !cloudChanged { continue }
             if localChanged && !cloudChanged {
-                try upload(kind, id, stamp: localStamp(kind, l, k), &res)
+                try await upload(kind, id, stamp: localStamp(kind, l, k), &res)
                 continue
             }
             let csig = c!.1
             guard let stamp else { continue }
             if !localChanged || l == nil {
-                try takeCloud(kind, id, stamp: stamp, data: data, cloudSig: csig, &res, &parents)
+                try await takeCloud(kind, id, stamp: stamp, data: data, cloudSig: csig, &res, &parents)
                 continue
             }
             // Changed on both sides (or on both and never synced).
             let mine = localStamp(kind, l, k)
-            if kind == .note, let data, k == nil, try sameNote(id, data) {
+            if kind == .note, let data, k == nil, try await sameNote(id, data) {
                 remember(kind, id, localSig: l!.sig, stamp: stamp, cloudSig: csig)
                 continue
             }
             if stamp > mine {
-                if kind == .note, let data, try contentDiffers(id, data) { try conflictCopy(try library.cloudNoteData(id), &res) }
-                try takeCloud(kind, id, stamp: stamp, data: data, cloudSig: csig, &res, &parents)
+                if kind == .note, let data, try await contentDiffers(id, data) { try await conflictCopy(try await library.cloudNoteData(id), &res) }
+                try await takeCloud(kind, id, stamp: stamp, data: data, cloudSig: csig, &res, &parents)
             } else {
-                if kind == .note, let data, try contentDiffers(id, data) { try conflictCopy(data, &res) }
-                try upload(kind, id, stamp: max(mine, Self.after(stamp)), &res)
+                if kind == .note, let data, try await contentDiffers(id, data) { try await conflictCopy(data, &res) }
+                try await upload(kind, id, stamp: max(mine, Self.after(stamp)), &res)
             }
         }
         if kind == .folder {
-            for (id, parent) in parents { try library.setCloudFolderParent(id, parent: parent) }
-            let after = try local(.folder)
+            for (id, parent) in parents { try await library.setCloudFolderParent(id, parent: parent) }
+            let after = try await local(.folder)
             for id in parents.keys {
                 if let k = known(.folder, id), let l = after[id] { remember(.folder, id, localSig: l.sig, stamp: k.stamp, cloudSig: k.cloudSig) }
             }
@@ -438,18 +439,18 @@ public final class CloudSync {
     }
 
     func takeCloud(_ kind: Kind, _ id: String, stamp: String, data: [String: Any]?, cloudSig: String,
-                   _ res: inout Result, _ parents: inout [String: String?]) throws {
+                   _ res: inout Result, _ parents: inout [String: String?]) async throws {
         guard let data else {
             switch kind {
-            case .note: if try library.trashCloudNote(id) { res.removed += 1 }
-            case .folder: if try library.removeCloudFolder(id) { res.removed += 1 }
+            case .note: if try await library.trashCloudNote(id) { res.removed += 1 }
+            case .folder: if try await library.removeCloudFolder(id) { res.removed += 1 }
             }
-            remember(kind, id, localSig: try localSig(kind, id) ?? "gone", stamp: stamp, cloudSig: cloudSig)
+            remember(kind, id, localSig: try await localSig(kind, id) ?? "gone", stamp: stamp, cloudSig: cloudSig)
             return
         }
         switch kind {
         case .note:
-            guard let needed = try? library.applyCloudNote(id, data: data) else {
+            guard let needed = try? await library.applyCloudNote(id, data: data) else {
                 rejected.append("documento \(id.prefix(40))")
                 return
             }
@@ -461,16 +462,16 @@ public final class CloudSync {
                 rejected.append("pasta \(id.prefix(40))")
                 return
             }
-            try library.applyCloudFolder(CloudFolder(id: id, name: String(name.prefix(120)), parentID: nil, created: String(created.prefix(40))))
+            try await library.applyCloudFolder(CloudFolder(id: id, name: String(name.prefix(120)), parentID: nil, created: String(created.prefix(40))))
             let parent = data["parent_id"] as? String
             parents[id] = parent.flatMap { Self.validID($0) ? $0 : nil }
         }
         res.received += 1
-        remember(kind, id, localSig: try localSig(kind, id) ?? "gone", stamp: stamp, cloudSig: cloudSig)
+        remember(kind, id, localSig: try await localSig(kind, id) ?? "gone", stamp: stamp, cloudSig: cloudSig)
     }
 
-    func sameNote(_ id: String, _ theirs: [String: Any]) throws -> Bool {
-        let mine = try library.cloudNoteData(id)
+    func sameNote(_ id: String, _ theirs: [String: Any]) async throws -> Bool {
+        let mine = try await library.cloudNoteData(id)
         for key in ["updated", "revision", "folder_id", "trashed_at"] {
             var a = "", b = ""
             CanonicalJSON.write(mine[key], into: &a); CanonicalJSON.write(theirs[key], into: &b)
@@ -479,25 +480,25 @@ public final class CloudSync {
         return true
     }
 
-    func contentDiffers(_ id: String, _ theirs: [String: Any]) throws -> Bool {
-        guard library.cloudNoteExists(id) else { return false }
+    func contentDiffers(_ id: String, _ theirs: [String: Any]) async throws -> Bool {
+        guard await library.cloudNoteExists(id) else { return false }
         func canonical(_ doc: Any?) -> String {
             var d = (doc as? [String: Any]) ?? [:]
             d.removeValue(forKey: "source"); d.removeValue(forKey: WindowsNote.nativeKey)
             var out = ""; CanonicalJSON.write(d, into: &out); return out
         }
-        return canonical(try library.cloudNoteData(id)["doc"]) != canonical(theirs["doc"])
+        return canonical(try await library.cloudNoteData(id)["doc"]) != canonical(theirs["doc"])
     }
 
     /// The version that lost (edited on both sides) becomes a new note in the same folder.
-    func conflictCopy(_ data: [String: Any], _ res: inout Result) throws {
+    func conflictCopy(_ data: [String: Any], _ res: inout Result) async throws {
         let f = DateFormatter()
         f.locale = Locale(identifier: "pt_BR"); f.dateFormat = "dd/MM HH:mm"
         let doc = data["doc"] as? [String: Any]
         let simple = ((doc?["canvas"] as? [String: Any])?["simpleNote"] as? Bool) == true
         let base = (data["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? (simple ? "Nota" : "Documento")
         let title = String("\(base) (conflito \(f.string(from: Date())))".prefix(200))
-        guard (try? library.addCloudConflictCopy(data, title: title)) != nil else { rejected.append("cópia de conflito"); return }
+        guard (try? await library.addCloudConflictCopy(data, title: title)) != nil else { rejected.append("cópia de conflito"); return }
         res.conflicts += 1
     }
 
@@ -505,11 +506,11 @@ public final class CloudSync {
 
     /// The cloud was in the clear and this device has the vault: everything is written again sealed
     /// and the media in the clear leave the folder.
-    func sealCloud(_ res: inout Result) throws {
+    func sealCloud(_ res: inout Result) async throws {
         for kind in [Kind.folder, .note] {
-            for (id, l) in try local(kind) {
+            for (id, l) in try await local(kind) {
                 let stamp = known(kind, id)?.stamp ?? Self.now()
-                let csig = try writeItem(kind, id, stamp: stamp, data: try itemData(kind, id))
+                let csig = try writeItem(kind, id, stamp: stamp, data: try await itemData(kind, id))
                 remember(kind, id, localSig: l.sig, stamp: stamp, cloudSig: csig)
             }
             for (id, (url, _)) in try cloud(kind) {
@@ -548,7 +549,7 @@ public final class CloudSync {
 
     // MARK: - Media
 
-    func sendMedia(_ digest: String, _ res: inout Result) throws {
+    func sendMedia(_ digest: String, _ res: inout Result) async throws {
         guard isDigest(digest) else { return }
         guard budget > 0 else { fullDone = false; return }
         guard let file = library.mediaFile(digest) else { return }
@@ -562,7 +563,8 @@ public final class CloudSync {
         }
         if disk.exists(dest) || disk.exists(CloudDisks.placeholder(for: dest)) { return }
         do {
-            try disk.copy(file.url, to: dest)
+            let disk = self.disk, source = file.url
+            try await Task.detached { try disk.copy(source, to: dest) }.value
             budget -= Int64(disk.size(dest) ?? 0)
             res.mediaSent += 1
         } catch {
@@ -570,11 +572,11 @@ public final class CloudSync {
         }
     }
 
-    func mediaRound(_ res: inout Result) throws {
+    func mediaRound(_ res: inout Result) async throws {
         budget = Self.mediaPerRun
         if !fullDone {
-            let used = try library.cloudMediaUsed()
-            for digest in used.sorted() { try sendMedia(digest, &res) }
+            let used = try await library.cloudMediaUsed()
+            for digest in used.sorted() { try await sendMedia(digest, &res) }
             missing.formUnion(used.filter { isDigest($0) && !library.hasMedia($0) })
         }
         missing = missing.filter { !library.hasMedia($0) }
@@ -583,7 +585,7 @@ public final class CloudSync {
             guard let (url, ext, isSealed) = findMedia(digest) else { continue }
             guard CloudMedia.allowedExtensions.contains(ext) || isSealed else { rejected.append("mídia \(url.lastPathComponent)"); continue }
             do {
-                try library.receiveMedia(digest, from: url, sealed: isSealed, ext: ext)
+                try await library.receiveMedia(digest, from: url, sealed: isSealed, ext: ext)
                 if library.hasMedia(digest) { missing.remove(digest) }
             } catch {
                 rejected.append("mídia \(url.lastPathComponent)")
@@ -660,35 +662,36 @@ public struct CloudMediaFile: Sendable {
 
 /// The library as the cloud sees it (implemented by the app over its database and media files).
 /// Ids are written as Windows writes them: lower-case UUIDs.
+@MainActor
 public protocol CloudLibrary: AnyObject {
     /// The open vault; nil without one. Never called while it is locked.
     var vault: GotItVault? { get }
     /// When the local keyfile last changed (to keep the newer one in the cloud).
     var keyfileModified: Date? { get }
-    func cloudNotes() throws -> [CloudNote]
-    func cloudNoteExists(_ id: String) -> Bool
+    func cloudNotes() async throws -> [CloudNote]
+    func cloudNoteExists(_ id: String) async -> Bool
     /// {kind, title, created, updated, revision, folder_id, trashed_at, doc}; doc in Windows' format.
-    func cloudNoteData(_ id: String) throws -> [String: Any]
+    func cloudNoteData(_ id: String) async throws -> [String: Any]
     /// Saves a note from the cloud (new or replacing). Returns the media it uses; throws when refused.
-    func applyCloudNote(_ id: String, data: [String: Any]) throws -> [String]
+    func applyCloudNote(_ id: String, data: [String: Any]) async throws -> [String]
     /// A copy of the note under a new id and this title.
-    func addCloudConflictCopy(_ data: [String: Any], title: String) throws
+    func addCloudConflictCopy(_ data: [String: Any], title: String) async throws
     /// Deleted elsewhere: to the Lixeira. Returns whether it was moved.
-    func trashCloudNote(_ id: String) throws -> Bool
-    func cloudFolders() throws -> [CloudFolder]
+    func trashCloudNote(_ id: String) async throws -> Bool
+    func cloudFolders() async throws -> [CloudFolder]
     /// Creates or renames (the parent is set after the whole pass).
-    func applyCloudFolder(_ folder: CloudFolder) throws
+    func applyCloudFolder(_ folder: CloudFolder) async throws
     /// Sets the parent, or the top level when it is missing here or would make a loop.
-    func setCloudFolderParent(_ id: String, parent: String?) throws
+    func setCloudFolderParent(_ id: String, parent: String?) async throws
     /// Deleted elsewhere: the folder goes, its content moves up one level.
-    func removeCloudFolder(_ id: String) throws -> Bool
+    func removeCloudFolder(_ id: String) async throws -> Bool
     /// Media of one note, and of every note (Lixeira included) plus header and footer pictures.
-    func cloudMedia(of id: String) throws -> [String]
-    func cloudMediaUsed() throws -> Set<String>
+    func cloudMedia(of id: String) async throws -> [String]
+    func cloudMediaUsed() async throws -> Set<String>
     func mediaFile(_ digest: String) -> CloudMediaFile?
     func hasMedia(_ digest: String) -> Bool
     /// Checks the content against the digest and keeps it (sealed with the vault, when there is one).
-    func receiveMedia(_ digest: String, from url: URL, sealed: Bool, ext: String) throws
+    func receiveMedia(_ digest: String, from url: URL, sealed: Bool, ext: String) async throws
     func loadSyncState() -> Data?
     func saveSyncState(_ data: Data) throws
 }
@@ -713,7 +716,7 @@ public enum CloudMedia {
 
 /// How the folder is read and written: plain files here and in the tests; the app reads and
 /// writes iCloud Drive through file coordination and asks for files still in the cloud.
-public protocol CloudDisk {
+public protocol CloudDisk: Sendable {
     func exists(_ url: URL) -> Bool
     func isPlainFile(_ url: URL) -> Bool
     func isPlainDirectory(_ url: URL) -> Bool
@@ -743,7 +746,7 @@ public enum CloudDisks {
     }
 }
 
-open class LocalDisk: CloudDisk {
+open class LocalDisk: CloudDisk, @unchecked Sendable {
     public init() {}
     let fm = FileManager.default
 

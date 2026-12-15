@@ -5,7 +5,7 @@ import GotItVault
 
 /// A round with Got It! for Windows itself (tools in the Windows repository run the other side):
 /// GOTIT_INTEROP=<folder> GOTIT_INTEROP_STEP=write|read [GOTIT_INTEROP_VAULT=1].
-@Test func interopWithWindows() throws {
+@MainActor @Test func interopWithWindows() async throws {
     let env = ProcessInfo.processInfo.environment
     guard let dir = env["GOTIT_INTEROP"], let step = env["GOTIT_INTEROP_STEP"] else { return }
     let base = URL(fileURLWithPath: dir)
@@ -37,7 +37,7 @@ import GotItVault
         lib.notes["22222222-0000-4000-8000-000000000001"] = ["kind": "note", "title": note.title, "created": doc["createdAt"]!, "updated": "2026-12-15T12:00:00.000Z",
                                                              "revision": 1, "folder_id": NSNull(), "trashed_at": NSNull(), "doc": doc]
     }
-    let result = try CloudSync(root: cloud, library: lib).run()
+    let result = try await CloudSync(root: cloud, library: lib).run()
     print("INTEROP", step, result)
     try lib.syncState?.write(to: stateURL)
     try JSONSerialization.data(withJSONObject: lib.notes).write(to: notesURL)

@@ -152,6 +152,38 @@ public actor SQLiteStore {
         }
     }
 
+    /// A note received from elsewhere (the cloud folder), put in as it is: revision and dates
+    /// included, filed in `folder` (when it exists here) and in the Lixeira or not. A note with the
+    /// same id is replaced; its undo history goes, since it described the version replaced.
+    public func put(_ document: CanvasDocument, folder: UUID?, trashedAt: Date?) throws {
+        cachedDocument = nil
+        try DocumentValidator.validate(document)
+        let key = SQLValue.text(document.id.uuidString)
+        try db.transaction {
+            if try db.execute("SELECT 1 FROM documents WHERE id = ?", [key]).isEmpty {
+                try db.execute("INSERT INTO documents(id, metadata, revision) VALUES (?, ?, ?)",
+                               [key, try seal.put(try metadata(document), RowSeal.document(document.id.uuidString)), .integer(document.revision)])
+                try writeContents(document)
+                try index(from: nil, to: document)
+            } else {
+                let previous = try readDocument(document.id)
+                try db.execute("DELETE FROM history WHERE document_id = ?", [key])
+                try writeContents(document, previous: previous)
+                try index(from: previous, to: document)
+            }
+            if let folder, try !db.execute("SELECT 1 FROM folders WHERE id = ?", [.text(folder.uuidString)]).isEmpty {
+                try db.execute("INSERT OR REPLACE INTO document_folders(document_id, folder_id) VALUES (?, ?)", [key, .text(folder.uuidString)])
+            } else {
+                try db.execute("DELETE FROM document_folders WHERE document_id = ?", [key])
+            }
+            if let trashedAt {
+                try db.execute("INSERT OR REPLACE INTO trash(document_id, trashed_at) VALUES (?, ?)", [key, .integer(Int64((trashedAt.timeIntervalSince1970 * 1000).rounded()))])
+            } else {
+                try db.execute("DELETE FROM trash WHERE document_id = ?", [key])
+            }
+        }
+    }
+
     public func load(_ id: UUID) throws -> CanvasDocument {
         let document = try db.transaction(write: false) { try readDocument(id) }
         cachedDocument = document
@@ -616,6 +648,20 @@ public actor SQLiteStore {
             }
         }
         return folder
+    }
+
+    /// A folder received from elsewhere: created with its id, or renamed (its place stays).
+    public func putFolder(id: UUID, name: String, createdAt: Date) throws {
+        let valid = try Folder.validName(name)
+        try db.transaction {
+            let sealed = try seal.putText(valid, RowSeal.folder(id.uuidString))
+            if try db.execute("SELECT 1 FROM folders WHERE id = ?", [.text(id.uuidString)]).isEmpty {
+                try db.execute("INSERT INTO folders(id, parent_id, name, created_at) VALUES (?, NULL, ?, ?)",
+                               [.text(id.uuidString), sealed, .integer(Int64((createdAt.timeIntervalSince1970 * 1000).rounded()))])
+            } else {
+                try db.execute("UPDATE folders SET name = ? WHERE id = ?", [sealed, .text(id.uuidString)])
+            }
+        }
     }
 
     public func renameFolder(_ id: UUID, to name: String) throws {

@@ -40,8 +40,10 @@ final class CloudAppTests: XCTestCase {
         try FileManager.default.createDirectory(at: root.appendingPathComponent("notas"), withIntermediateDirectories: true)
         try JSONSerialization.data(withJSONObject: item).write(to: root.appendingPathComponent("notas/\(id).json"))
 
-        let result = try await engine(model).run()
-        XCTAssertGreaterThanOrEqual(result.received, 1)
+        let library = AppCloudLibrary(app: model, cloud: model.cloud)
+        let result = try await CloudSync(root: root, library: library, disk: CoordinatedDisk()).run()
+        XCTAssertGreaterThanOrEqual(result.received, 1, "recusados: \(result.rejected) \(library.refusals)")
+        XCTAssertTrue(library.refusals.isEmpty, "\(library.refusals)")
         XCTAssertGreaterThanOrEqual(result.sent, 1)
 
         // This device's note went with its own copy (read back whole on another iPhone or iPad).

@@ -317,25 +317,43 @@ final class AppCloudLibrary: CloudLibrary {
     }
 
     func applyCloudNote(_ id: String, data: [String: Any]) async throws -> [String] {
-        guard let uuid = Self.uuid(id), let doc = data["doc"] as? [String: Any], (doc["id"] as? String)?.lowercased() == id else {
+        guard Self.uuid(id) != nil, let doc = data["doc"] as? [String: Any], (doc["id"] as? String)?.lowercased() == id else {
+            refused(id, DocumentError.invalid("nota da nuvem sem id"))
             throw DocumentError.invalid("nota da nuvem sem id")
         }
-        let (document, media) = try note(from: doc)
-        var placed = document
-        placed.title = (data["title"] as? String).map { String($0.prefix(200)) } ?? placed.title
-        if let created = (data["created"] as? String).flatMap(ISODates.parse) { placed.createdAt = created }
-        if let updated = (data["updated"] as? String).flatMap(ISODates.parse) { placed.updatedAt = updated }
-        placed.revision = (data["revision"] as? NSNumber)?.int64Value ?? placed.revision
+        let converted: (candidates: [CanvasDocument], media: [String])
+        do { converted = try notes(from: doc) } catch { refused(id, error); throw error }
         let folders = Set(try await store.listFolders().map(\.id))
         let folder = (data["folder_id"] as? String).flatMap(Self.uuid).flatMap { folders.contains($0) ? $0 : nil }
         let trashed = (data["trashed_at"] as? String).flatMap(ISODates.parse)
-        try await store.put(placed, folder: folder, trashedAt: trashed)
-        return media
+        // The best form first; a simpler one when the store refuses it (never the note lost).
+        var lastError: Error = DocumentError.invalid("nota vazia")
+        for candidate in converted.candidates {
+            var placed = candidate
+            placed.title = (data["title"] as? String).map { String($0.prefix(200)) } ?? placed.title
+            if let created = (data["created"] as? String).flatMap(ISODates.parse) { placed.createdAt = created }
+            if let updated = (data["updated"] as? String).flatMap(ISODates.parse) { placed.updatedAt = updated }
+            placed.revision = (data["revision"] as? NSNumber)?.int64Value ?? placed.revision
+            do {
+                try await store.put(placed, folder: folder, trashedAt: trashed)
+                return converted.media
+            } catch {
+                refused(id, error); lastError = error
+            }
+        }
+        throw lastError
+    }
+
+    /// Why notes from the cloud were not taken as they came (Diagnóstico and the tests).
+    private(set) var refusals: [String] = []
+    private func refused(_ id: String, _ error: Error) {
+        refusals.append("\(id.prefix(8)): \(error)")
+        if refusals.count > 20 { refusals.removeFirst() }
     }
 
     func addCloudConflictCopy(_ data: [String: Any], title: String) async throws {
         guard let doc = data["doc"] as? [String: Any] else { return }
-        let (document, _) = try note(from: doc)
+        guard let document = try notes(from: doc).candidates.first else { return }
         // The same note under a new id: every mention of the old id (the note, its first page) changes.
         let encoded = String(decoding: try JSONEncoder().encode(document), as: UTF8.self)
         let fresh = UUID()
@@ -457,24 +475,30 @@ final class AppCloudLibrary: CloudLibrary {
 
     /// A note from the cloud as this app keeps it: the iPhone's own copy when Windows did not change
     /// it; otherwise converted, with the main text laid out on the pages and the handwriting as drawings.
-    private func note(from doc: [String: Any]) throws -> (CanvasDocument, [String]) {
+    /// Simpler forms follow, in case the store refuses one (the text in one box; without drawings).
+    private func notes(from doc: [String: Any]) throws -> (candidates: [CanvasDocument], media: [String]) {
         let known = mediaTypes
         let imported = try WindowsNote.importing(doc) { hash, _ in
             known[hash].map { Asset(hash: hash, mediaType: $0, byteCount: 0) }
         }
-        var media = Set(imported.media.keys)
-        if imported.native {
-            return (imported.document, Array(media.union(imported.document.assets.map(\.hash))))
-        }
+        let media = Array(Set(imported.media.keys).union(imported.document.assets.map(\.hash)))
+        if imported.native { return ([imported.document], media) }
         cloud?.losses.formUnion(imported.losses)
-        var document: CanvasDocument
-        do { document = try layOut(imported) }
-        catch { document = imported.flattened() }
-        document = try drawStrokes(imported.strokes, into: document)
-        document.revision = imported.document.revision
-        document.updatedAt = imported.document.updatedAt
-        media.formUnion(imported.document.assets.map(\.hash))
-        return (document, Array(media))
+        let id = WindowsNote.id(imported.document.id)
+        var candidates: [CanvasDocument] = []
+        func finish(_ document: CanvasDocument, strokes: Bool) {
+            var out = document
+            if strokes {
+                do { out = try drawStrokes(imported.strokes, into: out) } catch { refused(id, error) }
+            }
+            out.revision = imported.document.revision
+            out.updatedAt = imported.document.updatedAt
+            candidates.append(out)
+        }
+        do { finish(try layOut(imported), strokes: true) } catch { refused(id, error) }
+        finish(imported.flattened(), strokes: true)
+        finish(imported.flattened(), strokes: false)
+        return (candidates, media)
     }
 
     /// The main text in one story laid out on the pages (as Word documents are), its pictures and

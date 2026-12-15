@@ -312,7 +312,7 @@ final class AppCloudLibrary: CloudLibrary {
         let note = Self.cloudNote(summary)
         let doc = WindowsNote.exporting(document, strokes: strokes(of: document))
         return ["kind": note.kind, "title": document.title, "created": ISODates.string(document.createdAt), "updated": note.updated,
-                "revision": NSNumber(value: note.revision), "folder_id": note.folderID ?? NSNull(), "trashed_at": note.trashedAt ?? NSNull(),
+                "revision": NSNumber(value: note.revision), "folder_id": note.folderID.map { $0 as Any } ?? NSNull(), "trashed_at": note.trashedAt.map { $0 as Any } ?? NSNull(),
                 "doc": doc]
     }
 

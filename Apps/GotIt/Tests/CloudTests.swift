@@ -34,6 +34,12 @@ final class CloudAppTests: XCTestCase {
         let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "windows-note", withExtension: "json"))
         let doc = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
         let id = try XCTUnwrap(doc["id"] as? String)
+        // A run before this one may have taken it already.
+        let store = try XCTUnwrap(model.store)
+        let noteID = try XCTUnwrap(UUID(uuidString: id))
+        if let earlier = try await store.listDocuments().first(where: { $0.id == noteID }) {
+            try await store.deleteDocument(noteID, expectedRevision: earlier.revision)
+        }
         let data: [String: Any] = ["kind": "note", "title": doc["title"]!, "created": doc["createdAt"]!, "updated": "2026-12-15T19:00:00.000Z",
                                    "revision": 3, "folder_id": NSNull(), "trashed_at": NSNull(), "doc": doc]
         let item: [String: Any] = ["format": "gotit-nuvem-item", "version": 1, "kind": "note", "id": id, "stamp": "2026-12-15T19:00:00.000Z", "data": data]
@@ -53,8 +59,7 @@ final class CloudAppTests: XCTestCase {
         XCTAssertNotNil(sentDoc?["ios"])
 
         // Windows' note: the main text flows over the pages, the handwriting is each page's drawing.
-        let store = try XCTUnwrap(model.store)
-        let received = try await store.load(try XCTUnwrap(UUID(uuidString: id)))
+        let received = try await store.load(noteID)
         XCTAssertEqual(received.title, "Plano Windows")
         let story = received.blocks.filter { $0.textFlowID != nil }
         XCTAssertFalse(story.isEmpty)

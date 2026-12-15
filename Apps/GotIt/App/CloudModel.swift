@@ -540,9 +540,20 @@ final class AppCloudLibrary: CloudLibrary {
                 objects.append(DocxObject(kind: .table(canvasTable), placement: .inline(object.alignment), offset: object.offset))
             }
         }
+        // The text is laid out on the pages alone; Windows' objects go back on top of it after.
+        var empty = document
+        empty.blocks = []; empty.relations = []
         let content = DocxContent(runs: story.runs, objects: objects)
-        let commands = try WordDocuments.commands(for: content, into: document, pictures: pictures)
-        return try CommandEngine.applying(commands, to: document)
+        let commands = try WordDocuments.commands(for: content, into: empty, pictures: pictures)
+        var laid = try CommandEngine.applying(commands, to: empty)
+        let above = (laid.blocks.filter { $0.parentID == nil }.map(\.order).max() ?? -1) + 1
+        laid.blocks += document.blocks.map { block in
+            var moved = block
+            if moved.parentID == nil { moved.order += above }
+            return moved
+        }
+        laid.relations = document.relations
+        return laid
     }
 
     /// Each page's handwriting from Windows becomes the page's drawing.
@@ -554,7 +565,8 @@ final class AppCloudLibrary: CloudLibrary {
             guard !drawing.strokes.isEmpty, let app else { continue }
             let asset = try app.storeAsset(drawing.dataRepresentation(), mediaType: "application/x-pencilkit")
             if !document.assets.contains(where: { $0.hash == asset.hash }) { document.assets.append(asset) }
-            let block = CanvasBlock(layout: .init(mode: .absolute, frame: .init(x: 0, y: 0, width: document.canvas.size.width, height: document.canvas.size.height), zIndex: 1000),
+            let order = (document.blocks.filter { $0.parentID == nil }.map(\.order).max() ?? -1) + 1
+            let block = CanvasBlock(order: order, layout: .init(mode: .absolute, frame: .init(x: 0, y: 0, width: document.canvas.size.width, height: document.canvas.size.height), zIndex: 1000),
                                     content: .drawing(AssetReference(hash: asset.hash)), presentation: .init(wrap: .none), pageID: page.id)
             document.blocks.append(block)
         }

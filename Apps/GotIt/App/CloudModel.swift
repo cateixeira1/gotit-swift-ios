@@ -156,9 +156,9 @@ final class AppCloud {
                 self.library = library
                 engine = CloudSync(root: root, library: library, disk: CoordinatedDisk())
             }
-            guard let engine else { return }
+            guard let current = engine else { return }
             do {
-                let result = try await engine.run()
+                let result = try await current.run()
                 lastResult = result; lastSync = Date()
                 failure = result.rejected.isEmpty ? nil
                     : "Itens da nuvem recusados (danificados ou fora do formato): " + result.rejected.prefix(5).joined(separator: ", ")
@@ -305,7 +305,7 @@ final class AppCloudLibrary: CloudLibrary {
 
     func cloudNoteData(_ id: String) async throws -> [String: Any] {
         guard let uuid = Self.uuid(id), let summary = try await store.listDocuments().first(where: { $0.id == uuid }) else {
-            throw DocumentError.missingDocument
+            throw DocumentError.missingDocument(Self.uuid(id) ?? UUID())
         }
         let document = try await store.load(uuid)
         for asset in document.assets { mediaTypes[asset.hash] = asset.mediaType }

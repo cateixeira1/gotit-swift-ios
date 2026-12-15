@@ -19,7 +19,7 @@ struct VaultSealer: RecordSealer {
 /// the library is in the vault ("GIL1", one key per purpose), as they are otherwise.
 enum LocalSeal {
     enum Purpose: String {
-        case thumbnails = "miniaturas", pictures = "imagens", bands = "cabecalhos", wordLinks = "word", journal = "fila"
+        case thumbnails = "miniaturas", pictures = "imagens", bands = "cabecalhos", wordLinks = "word", journal = "fila", cloud = "nuvem"
     }
 
     private final class Box: @unchecked Sendable {

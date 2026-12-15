@@ -22,6 +22,7 @@ struct GotItAppApp: App {
             .onChange(of: scenePhase) { _, phase in
                 model.semantic.setActive(phase == .active)
                 model.assistant.setActive(phase == .active)
+                model.cloud.sceneChanged(phase)
                 model.sceneChanged(phase)
             }
     }
@@ -76,10 +77,13 @@ final class AppModel {
     let semantic = SemanticSearch()
     /// Gemma 4 E2B on the device (optional, model downloaded on request).
     let assistant = Assistant()
+    /// The cloud folder shared with Windows and the other iPhones and iPads (Ajustes › Nuvem).
+    let cloud = AppCloud()
 
     func start() async {
         guard store == nil, directory == nil else { return }
         registerFonts()
+        cloud.app = self
         images.totalCostLimit = 64 * 1024 * 1024; images.countLimit = 48
         do {
             var root = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true).appendingPathComponent("GotItDemo")
@@ -130,6 +134,7 @@ final class AppModel {
         if ProcessInfo.processInfo.arguments.contains("--demo-writing"), activeSummaries.isEmpty { await seedWritingDemo() }
         #endif
         await openOnLaunch()
+        cloud.libraryOpened()
     }
 
     /// What the app shows when it opens (Ajustes › Ao abrir o app).

@@ -124,6 +124,8 @@ extension AppModel {
     /// Closes the store and lets go of everything read from the library (the vault stays as it is).
     func closeLibrary() async {
         await flushSaves()
+        cloud.libraryClosed()
+        await cloud.waitIdle()
         semantic.detach()
         assistant.clear(); assistant.scope = []
         try? await store?.close()
@@ -179,6 +181,7 @@ extension AppModel {
         }.value
         reseal(bandLibraryURL, .bands)
         reseal(WordLinks.file, .wordLinks)
+        reseal(directory?.appendingPathComponent(AppCloud.stateFileName), .cloud)
         // Copies made outside the vault go once (they are made again, sealed).
         if UserDefaults.standard.string(forKey: Self.cachesClearedKey) != vault.vaultID {
             DerivedImages.removeAll(); PreviewCache.removeAll()
@@ -227,6 +230,7 @@ extension AppModel {
         }.value
         unseal(bandLibraryURL, .bands)
         unseal(WordLinks.file, .wordLinks)
+        unseal(directory?.appendingPathComponent(AppCloud.stateFileName), .cloud)
         if let root = directory { try? FileManager.default.removeItem(at: root.appendingPathComponent("pending-edits.jsonl")) }
         DerivedImages.removeAll(); PreviewCache.removeAll()
         UserDefaults.standard.removeObject(forKey: Self.cachesClearedKey)

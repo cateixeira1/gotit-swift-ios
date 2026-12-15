@@ -46,6 +46,17 @@ struct AppSettingsView: View {
                 } header: { Text("Segurança") }
 
                 Section {
+                    NavigationLink {
+                        CloudSettingsView(model: model)
+                    } label: {
+                        LabeledContent { Text(model.cloud.isOn ? model.cloud.statusText : "Desligada") } label: {
+                            Label("Nuvem", systemImage: "icloud")
+                        }
+                    }
+                    .accessibilityIdentifier("cloudSettings")
+                } header: { Text("Sincronização") }
+
+                Section {
                     if model.semantic.isAvailable {
                         NavigationLink {
                             SemanticSearchSettings(search: model.semantic)

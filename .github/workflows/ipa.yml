@@ -40,7 +40,7 @@ jobs:
           -destination 'generic/platform=iOS'
           -derivedDataPath "$RUNNER_TEMP/GotItDevice"
           CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
-          MARKETING_VERSION=0.3.1
+          MARKETING_VERSION=0.4
           CURRENT_PROJECT_VERSION=${{ github.run_number }}
           INFOPLIST_KEY_CFBundleDisplayName="Got It!"
           build

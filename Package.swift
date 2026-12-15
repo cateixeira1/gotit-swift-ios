@@ -11,7 +11,8 @@ let package = Package(
         .library(name: "GotItCanvasUI", targets: ["GotItCanvasUI"]),
         .library(name: "GotItDocx", targets: ["GotItDocx"]),
         .library(name: "GotItPDF", targets: ["GotItPDF"]),
-        .library(name: "GotItVault", targets: ["GotItVault"])
+        .library(name: "GotItVault", targets: ["GotItVault"]),
+        .library(name: "GotItCloud", targets: ["GotItCloud"])
     ],
     dependencies: [
         // CryptoKit's API on Linux, where the tests run (on Apple platforms the vault uses CryptoKit itself).
@@ -31,11 +32,14 @@ let package = Package(
         .target(name: "CArgon2", exclude: ["LICENSE", "README.md"], cSettings: [.define("ARGON2_NO_THREADS")]),
         // The vault ("cofre-gotit" v1): the same files as Got It! for Windows (docs/cofre-gotit-v1.md there).
         .target(name: "GotItVault", dependencies: ["CArgon2", .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.linux]))]),
+        // The cloud folder shared with Got It! for Windows ("gotit-nuvem" v1) and its note format.
+        .target(name: "GotItCloud", dependencies: ["GotItDomain", "GotItVault", .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.linux]))]),
         .testTarget(name: "GotItDomainTests", dependencies: ["GotItDomain"]),
         .testTarget(name: "GotItPersistenceTests", dependencies: ["GotItPersistence", "CSQLite"]),
         .testTarget(name: "GotItCanvasTests", dependencies: ["GotItCanvas"]),
         .testTarget(name: "GotItDocxTests", dependencies: ["GotItDocx", "GotItDomain"], resources: [.copy("Fixtures")]),
         .testTarget(name: "GotItPDFTests", dependencies: ["GotItPDF"]),
-        .testTarget(name: "GotItVaultTests", dependencies: ["GotItVault"], resources: [.copy("CofreV1")])
+        .testTarget(name: "GotItVaultTests", dependencies: ["GotItVault"], resources: [.copy("CofreV1")]),
+        .testTarget(name: "GotItCloudTests", dependencies: ["GotItCloud", "GotItDomain", "GotItVault"], resources: [.copy("Fixtures")])
     ]
 )

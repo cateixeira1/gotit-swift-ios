@@ -11,6 +11,7 @@ import GotItPersistence
 import GotItCanvas
 import GotItCanvasUI
 import GotItVault
+import GotItCloud
 
 @main
 struct GotItAppApp: App {
@@ -1403,10 +1404,24 @@ final class AppModel {
     }
 
     /// Built-in stickers (rendered emoji): no picker, inserted at the first free spot and selected.
-    func insertSticker(png data: Data, pageID: UUID, documentID: UUID) {
+    /// Emoji rendered once to a transparent PNG, stored like any image (hash-addressed).
+    nonisolated static func emojiPNG(_ emoji: String) -> Data? {
+        let format = UIGraphicsImageRendererFormat(); format.scale = 2; format.opaque = false
+        let size = CGSize(width: 240, height: 240)
+        let centered = NSMutableParagraphStyle(); centered.alignment = .center
+        let image = UIGraphicsImageRenderer(size: size, format: format).image { _ in
+            (emoji as NSString).draw(in: CGRect(x: 0, y: 12, width: size.width, height: size.height - 12),
+                                     withAttributes: [.font: UIFont.systemFont(ofSize: 180), .paragraphStyle: centered])
+        }
+        return image.pngData()
+    }
+
+    /// `emoji`: the sticker is that emoji (kept with the picture, so Got It! for Windows shows it as one).
+    func insertSticker(png data: Data, emoji: String? = nil, pageID: UUID, documentID: UUID) {
         do {
             guard let current = document, current.id == documentID, current.pages.contains(where: { $0.id == pageID }) else { return }
-            let asset = try storeAsset(data, mediaType: "image/png")
+            var asset = try storeAsset(data, mediaType: "image/png")
+            if let emoji { asset.derivatives = [WindowsNote.emojiDerivative(emoji)] }
             let spot = freeSpot(width: 120, height: 120, pageID: pageID, in: current)
             let block = CanvasBlock(layout: .init(mode: .absolute, frame: .init(x: spot.x, y: spot.y, width: 120, height: 120)),
                                     content: .sticker(.init(hash: asset.hash)), presentation: .init(wrap: .none))
@@ -1472,8 +1487,11 @@ final class AppModel {
                 return true
             }
             var previous = pageID, first: UUID?
+            let original = try? storeAsset(data, mediaType: "application/pdf")
             for (index, picture) in rendered.pages.enumerated() {
-                let asset = try storeAsset(picture, mediaType: "image/jpeg")
+                var asset = try storeAsset(picture, mediaType: "image/jpeg")
+                // The PDF page it shows goes with it (Got It! for Windows draws the PDF itself).
+                if let original { asset.derivatives = [WindowsNote.pdfDerivative(.init(hash: original.hash, page: index), byteCount: original.byteCount)] }
                 if registered.insert(asset.hash).inserted { commands.append(.registerAsset(asset)) }
                 if index == 0, reuse {
                     commands.append(.setPageBackground(pageID, asset.hash)); first = pageID

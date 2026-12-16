@@ -1,6 +1,7 @@
 import SwiftUI
 import PencilKit
 import UniformTypeIdentifiers
+import PDFKit
 import CryptoKit
 import GotItDomain
 import GotItPersistence
@@ -163,8 +164,9 @@ final class AppCloud {
                 failure = result.rejected.isEmpty ? nil
                     : "Itens da nuvem recusados (danificados ou fora do formato): " + result.rejected.prefix(5).joined(separator: ", ")
                 needsVault = false
-                if result.received + result.removed + result.conflicts > 0 || result.mediaReceived > 0 {
-                    await app.cloudChanged(result.receivedIDs)
+                let drawn = await library?.finishPendingPictures() ?? []
+                if result.received + result.removed + result.conflicts > 0 || result.mediaReceived > 0 || !drawn.isEmpty {
+                    await app.cloudChanged(result.receivedIDs.union(drawn))
                 }
                 if !losses.isEmpty {
                     app.error = "Documentos vindos do Windows têm o que o iPhone e o iPad não mostram:\n"
@@ -321,7 +323,7 @@ final class AppCloudLibrary: CloudLibrary {
             refused(id, DocumentError.invalid("nota da nuvem sem id"))
             throw DocumentError.invalid("nota da nuvem sem id")
         }
-        let converted: (candidates: [CanvasDocument], media: [String])
+        let converted: Converted
         do { converted = try notes(from: doc) } catch { refused(id, error); throw error }
         let folders = Set(try await store.listFolders().map(\.id))
         let folder = (data["folder_id"] as? String).flatMap(Self.uuid).flatMap { folders.contains($0) ? $0 : nil }
@@ -336,6 +338,9 @@ final class AppCloudLibrary: CloudLibrary {
             placed.revision = (data["revision"] as? NSNumber)?.int64Value ?? placed.revision
             do {
                 try await store.put(placed, folder: folder, trashedAt: trashed)
+                var pending = Self.loadPending()
+                pending[id] = converted.pending
+                Self.savePending(pending)
                 return converted.media
             } catch {
                 refused(id, error); lastError = error
@@ -401,6 +406,8 @@ final class AppCloudLibrary: CloudLibrary {
     private func media(of document: CanvasDocument) -> Set<String> {
         var out = Set(document.assets.map(\.hash))
         for asset in document.assets { mediaTypes[asset.hash] = asset.mediaType }
+        // The PDFs that pictures stand for (page backgrounds, header and footer) go too.
+        for pdf in WindowsNote.derivedMedia(document) { out.insert(pdf); mediaTypes[pdf] = "application/pdf" }
         for band in [document.canvas.header, document.canvas.footer] { if let image = band?.image { out.insert(image) } }
         return out
     }
@@ -473,21 +480,26 @@ final class AppCloudLibrary: CloudLibrary {
 
     // MARK: Conversion
 
+    struct Converted { var candidates: [CanvasDocument]; var media: [String]; var pending: PendingPictures? }
+
     /// A note from the cloud as this app keeps it: the iPhone's own copy when Windows did not change
-    /// it; otherwise converted, with the main text laid out on the pages and the handwriting as drawings.
+    /// it; otherwise converted, with the main text laid out on the pages, the handwriting as drawings,
+    /// emoji stickers and PDF pages (backgrounds, header and footer) drawn as pictures.
     /// Simpler forms follow, in case the store refuses one (the text in one box; without drawings).
-    private func notes(from doc: [String: Any]) throws -> (candidates: [CanvasDocument], media: [String]) {
+    private func notes(from doc: [String: Any]) throws -> Converted {
         let known = mediaTypes
         let imported = try WindowsNote.importing(doc) { hash, _ in
             known[hash].map { Asset(hash: hash, mediaType: $0, byteCount: 0) }
         }
-        let media = Array(Set(imported.media.keys).union(imported.document.assets.map(\.hash)))
-        if imported.native { return ([imported.document], media) }
-        cloud?.losses.formUnion(imported.losses)
+        let media = Array(Set(imported.media.keys).union(imported.document.assets.map(\.hash)).union(WindowsNote.derivedMedia(imported.document)))
+        if imported.native { return Converted(candidates: [imported.document], media: media, pending: nil) }
+        pictureCache = [:]
         let id = WindowsNote.id(imported.document.id)
         var candidates: [CanvasDocument] = []
+        var complete = true
         func finish(_ document: CanvasDocument, strokes: Bool) {
-            var out = document
+            var out = dressEmoji(document, imported.emojis)
+            complete = drawPDFs(&out, backgrounds: imported.backgrounds, bands: imported.bandPDFs) && complete
             if strokes {
                 do { out = try drawStrokes(imported.strokes, into: out) } catch { refused(id, error) }
             }
@@ -498,7 +510,115 @@ final class AppCloudLibrary: CloudLibrary {
         do { finish(try layOut(imported), strokes: true) } catch { refused(id, error) }
         finish(imported.flattened(), strokes: true)
         finish(imported.flattened(), strokes: false)
-        return (candidates, media)
+        cloud?.losses.formUnion(imported.losses)
+        let pending = complete ? nil : PendingPictures(
+            backgrounds: Dictionary(uniqueKeysWithValues: imported.backgrounds.map { ($0.key.uuidString, $0.value) }),
+            bands: Dictionary(uniqueKeysWithValues: imported.bandPDFs.map { ($0.key.rawValue, $0.value) }))
+        return Converted(candidates: candidates, media: media, pending: pending)
+    }
+
+    /// Windows' emoji stickers as the iPhone's: the emoji drawn as a picture that keeps the emoji with it.
+    private func dressEmoji(_ original: CanvasDocument, _ emojis: [UUID: String]) -> CanvasDocument {
+        var document = original
+        for (blockID, emoji) in emojis {
+            guard let index = document.blocks.firstIndex(where: { $0.id == blockID }), let app, let png = AppModel.emojiPNG(emoji),
+                  var asset = try? app.storeAsset(png, mediaType: "image/png") else { continue }
+            asset.derivatives = [WindowsNote.emojiDerivative(emoji)]
+            register(asset, in: &document)
+            document.blocks[index].content = .sticker(AssetReference(hash: asset.hash))
+            document.blocks[index].style = BlockStyle()
+        }
+        return document
+    }
+
+    private func register(_ asset: Asset, in document: inout CanvasDocument) {
+        if let i = document.assets.firstIndex(where: { $0.hash == asset.hash }) {
+            if document.assets[i].derivatives.isEmpty { document.assets[i].derivatives = asset.derivatives }
+        } else {
+            document.assets.append(asset)
+        }
+    }
+
+    /// PDF pages under pages and in the header or footer, drawn as pictures that keep the PDF page they
+    /// show (it goes back to Windows as the PDF). false when a PDF has not arrived yet: drawn in a later round.
+    private func drawPDFs(_ document: inout CanvasDocument, backgrounds: [UUID: WindowsNote.PDFPage],
+                          bands: [WindowsNote.BandPlace: String]) -> Bool {
+        var complete = true
+        for (pageID, pdf) in backgrounds {
+            guard let index = document.pages.firstIndex(where: { $0.id == pageID }) else { continue }
+            guard let asset = pdfPicture(pdf, fitting: document.canvas.size, png: false) else { complete = false; continue }
+            register(asset, in: &document)
+            document.pages[index].background = asset.hash
+        }
+        for (place, hash) in bands {
+            guard let asset = pdfPicture(.init(hash: hash, page: 0), fitting: CanvasSize(width: 800, height: 400), png: true) else { complete = false; continue }
+            register(asset, in: &document)
+            switch place {
+            case .header: document.canvas.header?.image = asset.hash
+            case .footer: document.canvas.footer?.image = asset.hash
+            }
+        }
+        return complete
+    }
+
+    /// Pictures drawn for the note being converted (its simpler forms use them again).
+    private var pictureCache: [WindowsNote.PDFPage: Asset] = [:]
+
+    private func pdfPicture(_ pdf: WindowsNote.PDFPage, fitting size: CanvasSize, png: Bool) -> Asset? {
+        if let kept = pictureCache[pdf] { return kept }
+        guard let app, files.exists(pdf.hash), let data = try? files.data(pdf.hash),
+              let document = PDFDocument(data: data), !document.isLocked, let page = document.page(at: min(pdf.page, max(0, document.pageCount - 1))) else { return nil }
+        let bounds = page.bounds(for: .mediaBox)
+        let rotated = page.rotation % 180 != 0
+        let source = CGSize(width: rotated ? bounds.height : bounds.width, height: rotated ? bounds.width : bounds.height)
+        guard source.width > 0, source.height > 0 else { return nil }
+        let scale = 2 * min(size.width / source.width, size.height / source.height)
+        let picture = page.thumbnail(of: CGSize(width: source.width * scale, height: source.height * scale), for: .mediaBox)
+        guard let bytes = png ? picture.pngData() : picture.jpegData(compressionQuality: 0.85),
+              var asset = try? app.storeAsset(bytes, mediaType: png ? "image/png" : "image/jpeg") else { return nil }
+        asset.derivatives = [WindowsNote.pdfDerivative(pdf, byteCount: Int64(data.count))]
+        pictureCache[pdf] = asset
+        return asset
+    }
+
+    // MARK: PDF pages waiting for their PDF
+
+    /// Pages and bands of a note whose PDF had not arrived when the note came.
+    struct PendingPictures: Codable {
+        var backgrounds: [String: WindowsNote.PDFPage]
+        var bands: [String: String]
+    }
+    static let pendingKey = "nuvemPDFsPendentes"
+    static func loadPending() -> [String: PendingPictures] {
+        UserDefaults.standard.data(forKey: pendingKey).flatMap { try? JSONDecoder().decode([String: PendingPictures].self, from: $0) } ?? [:]
+    }
+    static func savePending(_ pending: [String: PendingPictures]) {
+        if pending.isEmpty { UserDefaults.standard.removeObject(forKey: pendingKey) }
+        else if let data = try? JSONEncoder().encode(pending) { UserDefaults.standard.set(data, forKey: pendingKey) }
+    }
+
+    /// Draws the PDF pages whose PDF has arrived since. Returns the notes changed (the note keeps its
+    /// date and revision: nothing goes back to the cloud for it).
+    func finishPendingPictures() async -> Set<String> {
+        var all = Self.loadPending()
+        pictureCache = [:]
+        guard !all.isEmpty, let summaries = try? await store.listDocuments() else { return [] }
+        var changed: Set<String> = []
+        for (id, pending) in all {
+            guard let uuid = Self.uuid(id), let summary = summaries.first(where: { $0.id == uuid }) else { all[id] = nil; continue }
+            let needed = Set(pending.backgrounds.values.map(\.hash)).union(pending.bands.values)
+            guard needed.allSatisfy({ files.exists($0) }), var document = try? await store.load(uuid) else { continue }
+            let backgrounds = Dictionary(uniqueKeysWithValues: pending.backgrounds.compactMap { key, value in UUID(uuidString: key).map { ($0, value) } })
+            let bands = Dictionary(uniqueKeysWithValues: pending.bands.compactMap { key, value in WindowsNote.BandPlace(rawValue: key).map { ($0, value) } })
+            guard drawPDFs(&document, backgrounds: backgrounds, bands: bands) else { continue }
+            do {
+                try await store.put(document, folder: summary.folderID, trashedAt: summary.trashedAt)
+                changed.insert(id)
+            } catch { refused(id, error) }
+            all[id] = nil
+        }
+        Self.savePending(all)
+        return changed
     }
 
     /// The main text in one story laid out on the pages (as Word documents are), its pictures and
@@ -642,6 +762,7 @@ struct SHA256Stream {
     private var hasher = CryptoKit.SHA256()
     mutating func update(_ data: Data) { hasher.update(data: data) }
     func hex() -> String { hasher.finalize().map { String(format: "%02x", $0) }.joined() }
+    static func hex(_ data: Data) -> String { var stream = SHA256Stream(); stream.update(data); return stream.hex() }
 }
 
 // MARK: - iCloud Drive

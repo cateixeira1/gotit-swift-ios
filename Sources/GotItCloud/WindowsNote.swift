@@ -61,6 +61,12 @@ public enum WindowsNote {
         public var media: [String: MediaKind]
         /// What Windows had that this app does not show (told to the person once).
         public var losses: Set<Loss>
+        /// Emoji stickers, by block: the block holds the character until the app draws it as a picture.
+        public var emojis: [UUID: String] = [:]
+        /// Pages with a PDF page under them (Windows' "PDF para anotar"): the app draws it as the page's background.
+        public var backgrounds: [UUID: PDFPage] = [:]
+        /// Header or footer whose picture is a PDF (first page): the app draws it as the band's picture.
+        public var bandPDFs: [BandPlace: String] = [:]
 
         /// The note with the whole main text in one box on the first page (no layout).
         public func flattened() -> CanvasDocument {
@@ -90,6 +96,47 @@ public enum WindowsNote {
     }
 
     public enum Failure: Error, Equatable { case notANote, badID }
+
+    public enum BandPlace: String, Codable, Sendable { case header, footer }
+
+    /// A page of a PDF of the library.
+    public struct PDFPage: Codable, Equatable, Hashable, Sendable {
+        public var hash: String
+        public var page: Int
+        public init(hash: String, page: Int) { self.hash = hash; self.page = page }
+    }
+
+    // What a picture drawn on the iPhone stands for in Windows, kept as a derivative of its asset
+    // (so it survives in the database and goes back to Windows as it came):
+    //   "pdf-page:<n>"  the picture is page n of the PDF `hash` (page backgrounds, header and footer)
+    //   "emoji:<text>"  the picture is the emoji <text> (stickers); its hash is the text's SHA-256
+    public static let pdfPageRole = "pdf-page:", emojiRole = "emoji:"
+
+    public static func pdfDerivative(_ pdf: PDFPage, byteCount: Int64) -> AssetDerivative {
+        AssetDerivative(role: pdfPageRole + String(pdf.page), hash: pdf.hash, mediaType: "application/pdf", byteCount: byteCount)
+    }
+
+    public static func emojiDerivative(_ emoji: String) -> AssetDerivative {
+        let bytes = Data(emoji.utf8)
+        return AssetDerivative(role: emojiRole + emoji, hash: SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined(),
+                               mediaType: "text/plain", byteCount: Int64(bytes.count))
+    }
+
+    public static func pdfPage(of asset: Asset?) -> PDFPage? {
+        guard let d = asset?.derivatives.first(where: { $0.role.hasPrefix(pdfPageRole) }), let n = Int(d.role.dropFirst(pdfPageRole.count)), n >= 0 else { return nil }
+        return PDFPage(hash: d.hash, page: n)
+    }
+
+    public static func emoji(of asset: Asset?) -> String? {
+        guard let d = asset?.derivatives.first(where: { $0.role.hasPrefix(emojiRole) }) else { return nil }
+        let text = String(d.role.dropFirst(emojiRole.count))
+        return text.isEmpty ? nil : text
+    }
+
+    /// Files a note needs besides its assets: the PDFs its pictures stand for (not the emoji, which are text).
+    public static func derivedMedia(_ document: CanvasDocument) -> Set<String> {
+        Set(document.assets.compactMap { pdfPage(of: $0)?.hash })
+    }
 
     // MARK: - Windows → iPhone
 
@@ -249,6 +296,9 @@ private struct ImportConverter {
     let noteID: UUID
     var media: [String: WindowsNote.MediaKind] = [:]
     var losses: Set<WindowsNote.Loss> = []
+    var emojis: [UUID: String] = [:]
+    var backgrounds: [UUID: WindowsNote.PDFPage] = [:]
+    var bandPDFs: [WindowsNote.BandPlace: String] = [:]
     var order = 0
     /// Windows ids → iPhone ids (blocks whose id is not a UUID get a new one).
     var ids: [String: UUID] = [:]
@@ -275,7 +325,10 @@ private struct ImportConverter {
         for (index, page) in pageList.enumerated() {
             let id = index == 0 && page.str("id")?.lowercased() == WindowsNote.id(noteID) ? noteID : uuid(page.str("id"))
             if pages.contains(where: { $0.id == id }) { continue }
-            if page.obj("background")?.str("asset") != nil { losses.insert(.pageBackgrounds) }
+            if let bg = page.obj("background"), isDigest(bg.str("asset")), let hash = bg.str("asset") {
+                backgrounds[id] = WindowsNote.PDFPage(hash: hash, page: max(0, Int(bg.num("page") ?? 0)))
+                media[hash] = .pdf
+            }
             pages.append(CanvasPage(id: id, title: "Página \(pages.count + 1)"))
         }
         if pages.isEmpty { pages = [CanvasPage(id: noteID, title: "Página 1")] }
@@ -333,7 +386,8 @@ private struct ImportConverter {
             note.assets.append(asset(hash, kind) ?? Asset(hash: hash, mediaType: Self.mediaType(kind), byteCount: 0))
         }
         return .init(document: note, story: content.flatMap { $0.runs.isEmpty && $0.objects.isEmpty ? nil : $0 }, storyStyle: storyStyle,
-                     strokes: strokes, native: false, media: media, losses: losses)
+                     strokes: strokes, native: false, media: media, losses: losses,
+                     emojis: emojis, backgrounds: backgrounds, bandPDFs: bandPDFs)
     }
 
     static func mediaType(_ kind: WindowsNote.MediaKind) -> String {
@@ -379,8 +433,8 @@ private struct ImportConverter {
         } else {
             settings.margins = .word
         }
-        settings.header = band(c.obj("header"))
-        settings.footer = band(c.obj("footer"))
+        settings.header = band(c.obj("header"), .header)
+        settings.footer = band(c.obj("footer"), .footer)
         if let n = c.obj("pageNumbers") {
             let format: PageNumbering.Format
             switch n.str("format") {
@@ -408,12 +462,12 @@ private struct ImportConverter {
         return settings
     }
 
-    mutating func band(_ b: WindowsNote.JSON?) -> PageBand? {
+    mutating func band(_ b: WindowsNote.JSON?, _ place: WindowsNote.BandPlace) -> PageBand? {
         guard let b else { return nil }
         let text = (b.str("text") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let image = isDigest(b.str("image")) ? b.str("image") : nil
-        if isDigest(b.str("pdf")) { losses.insert(.headerPDF) }
-        guard !text.isEmpty || image != nil else { return nil }
+        if image == nil, isDigest(b.str("pdf")), let pdf = b.str("pdf") { bandPDFs[place] = pdf; media[pdf] = .pdf }
+        guard !text.isEmpty || image != nil || bandPDFs[place] != nil else { return nil }
         return PageBand(height: b.num("height") ?? 36, text: String(text.prefix(500)), image: image,
                         alignment: BandAlignment(rawValue: b.str("alignment") ?? "") ?? .center)
     }
@@ -503,7 +557,9 @@ private struct ImportConverter {
                 var style = BlockStyle(fontSize: max(12, min(frame.width, frame.height) * 0.75), alignment: .center)
                 style.paragraph = nil
                 presentation.wrap = .none
-                return [make(.text(RichText(emoji)), style: style)]
+                let block = make(.text(RichText(emoji)), style: style)
+                emojis[block.id] = emoji
+                return [block]
             }
             return []
         case "image":
@@ -629,7 +685,20 @@ private struct ExportConverter {
             "revision": Int(d.revision), "createdAt": ISODates.string(d.createdAt), "updatedAt": ISODates.string(d.updatedAt),
             "canvas": canvas(), "namedStyles": [Any](),
         ]
-        doc["pages"] = d.pages.map { ["id": id($0.id)] as WindowsNote.JSON }
+        var pictureBackgrounds: [WindowsNote.JSON] = []
+        doc["pages"] = d.pages.map { page -> WindowsNote.JSON in
+            var out: WindowsNote.JSON = ["id": id(page.id)]
+            guard let hash = page.background else { return out }
+            if let pdf = WindowsNote.pdfPage(of: asset(hash)) {
+                out["background"] = ["asset": pdf.hash, "page": pdf.page, "name": "PDF"] as WindowsNote.JSON
+            } else {
+                // A picture under the page (no PDF behind it): Windows gets it as a picture under everything.
+                pictureBackgrounds.append(["id": WindowsNote.id(UUID()), "kind": "image", "asset": hash, "pageID": id(page.id),
+                                           "frame": ["x": 0, "y": 0, "width": round2(d.canvas.size.width), "height": round2(d.canvas.size.height)],
+                                           "rotation": 0, "z": -1000, "wrap": false])
+            }
+            return out
+        }
         let pageOf = d.pageAssignments()
         let firstPage = d.pages.first?.id ?? d.id
         // The main text: the story with the most text (others become text boxes).
@@ -666,7 +735,7 @@ private struct ExportConverter {
             }
             if let b = self.block(block, page: page, children: children[block.id] ?? []) { blocks.append(b) }
         }
-        doc["blocks"] = blocks
+        doc["blocks"] = pictureBackgrounds + blocks
         for page in d.pages { for s in strokes[page.id] ?? [] { strokesOut.append(stroke(s, page: page.id)) } }
         doc["strokes"] = strokesOut
         let kept = Set(blocks.compactMap { $0["id"] as? String })
@@ -718,10 +787,14 @@ private struct ExportConverter {
         return out
     }
 
+    func asset(_ hash: String) -> Asset? { document.assets.first { $0.hash == hash } }
+
     func band(_ b: PageBand?) -> WindowsNote.JSON? {
         guard let b, !b.text.isEmpty || b.image != nil else { return nil }
+        // A picture drawn from a PDF goes back as the PDF.
+        let pdf = b.image.flatMap { WindowsNote.pdfPage(of: asset($0)) }
         return ["text": b.text, "alignment": b.alignment.rawValue, "height": min(170, max(11.34, b.height)), "fontSize": 10,
-                "image": b.image.map { $0 as Any } ?? NSNull(), "pdf": NSNull()]
+                "image": pdf == nil ? b.image.map { $0 as Any } ?? NSNull() : NSNull(), "pdf": pdf.map { $0.hash as Any } ?? NSNull()]
     }
 
     func dash(_ d: LineDash?) -> Any { d.flatMap { $0 == .solid ? nil : $0.rawValue } ?? NSNull() }
@@ -815,7 +888,9 @@ private struct ExportConverter {
             media("image", ref)
             if let crop = p.imageCrop { out["crop"] = ["x": crop.x, "y": crop.y, "width": crop.width, "height": crop.height] }
             if let mask = p.imageMask { out["mask"] = mask.rawValue }
-        case .sticker(let ref): out["kind"] = "sticker"; out["asset"] = ref.hash
+        case .sticker(let ref):
+            out["kind"] = "sticker"
+            if let emoji = WindowsNote.emoji(of: asset(ref.hash)) { out["emoji"] = emoji } else { out["asset"] = ref.hash }
         case .pdf(let ref): media("pdf", ref)
         case .audio(let ref): media("audio", ref)
         case .video(let ref): media("video", ref)

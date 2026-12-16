@@ -32,7 +32,15 @@ final class CloudAppTests: XCTestCase {
 
         // A note written by Windows, waiting in the folder.
         let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "windows-note", withExtension: "json"))
-        let doc = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        var doc = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        // Its second page is a page of a PDF ("PDF para anotar" on Windows), already in this library.
+        let pdfData = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 300, height: 400)).pdfData { context in
+            for color in [UIColor.red, UIColor.blue] { context.beginPage(); color.setFill(); UIRectFill(CGRect(x: 20, y: 20, width: 100, height: 100)) }
+        }
+        let pdf = try model.storeAsset(pdfData, mediaType: "application/pdf")
+        var pages = try XCTUnwrap(doc["pages"] as? [[String: Any]])
+        pages[1]["background"] = ["asset": pdf.hash, "page": 1, "name": "contrato.pdf"]
+        doc["pages"] = pages
         let id = try XCTUnwrap(doc["id"] as? String)
         // A run before this one may have taken it already.
         let store = try XCTUnwrap(model.store)
@@ -72,10 +80,57 @@ final class CloudAppTests: XCTestCase {
             XCTAssertFalse(drawing.strokes.isEmpty)
         }
 
+        // The emoji sticker is a picture that keeps its emoji; the PDF page is the page's background.
+        let star = try XCTUnwrap(received.blocks.first { $0.id.uuidString.lowercased().hasSuffix("000000000004") })
+        guard case .sticker(let starRef) = star.content else { return XCTFail("emoji não virou figurinha: \(star.content)") }
+        XCTAssertEqual(WindowsNote.emoji(of: received.assets.first { $0.hash == starRef.hash }), "⭐")
+        let background = try XCTUnwrap(received.pages[1].background)
+        XCTAssertEqual(WindowsNote.pdfPage(of: received.assets.first { $0.hash == background }), WindowsNote.PDFPage(hash: pdf.hash, page: 1))
+        XCTAssertNotNil(model.image(background))
+
         // Sent back unchanged, it goes as Windows keeps it, handwriting included.
         let back = try await AppCloudLibrary(app: model, cloud: model.cloud).cloudNoteData(id)
         let strokes = (back["doc"] as? [String: Any])?["strokes"] as? [[String: Any]] ?? []
         XCTAssertEqual(strokes.count, (doc["strokes"] as? [Any])?.count)
+        let backDoc = try XCTUnwrap(back["doc"] as? [String: Any])
+        let backBlocks = backDoc["blocks"] as? [[String: Any]] ?? []
+        XCTAssertEqual(backBlocks.first { ($0["id"] as? String)?.hasSuffix("000000000004") == true }?["emoji"] as? String, "⭐")
+        let backPages = backDoc["pages"] as? [[String: Any]] ?? []
+        XCTAssertEqual((backPages[1]["background"] as? [String: Any])?["asset"] as? String, pdf.hash)
+        let sentMedia = try await library.cloudMedia(of: id)
+        XCTAssertTrue(sentMedia.contains(pdf.hash))
+    }
+
+    func testPDFPagesArrivingLaterAreDrawnThen() async throws {
+        let model = AppModel()
+        await model.start()
+        let store = try XCTUnwrap(model.store)
+        let pdfData = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 300, height: 400)).pdfData { context in
+            context.beginPage(); UIColor.green.setFill(); UIRectFill(CGRect(x: 0, y: 0, width: 300, height: 400))
+        }
+        let digest = SHA256Stream.hex(pdfData)
+        let noteID = UUID()
+        let id = WindowsNote.id(noteID)
+        let doc: [String: Any] = ["format": "gotit-windows/1", "id": id, "title": "PDF depois", "kind": "note", "revision": 1,
+                                  "createdAt": "2026-12-15T10:00:00.000Z", "updatedAt": "2026-12-15T10:00:00.000Z",
+                                  "story": ["html": "", "text": "anotar"], "blocks": [], "strokes": [], "relations": [], "canvas": [:],
+                                  "pages": [["id": id, "background": ["asset": digest, "page": 0, "name": "x.pdf"]]]]
+        let library = AppCloudLibrary(app: model, cloud: model.cloud)
+        let media = try await library.applyCloudNote(id, data: ["kind": "note", "title": "PDF depois", "created": "2026-12-15T10:00:00.000Z",
+                                                                 "updated": "2026-12-15T10:00:00.000Z", "revision": 1, "folder_id": NSNull(),
+                                                                 "trashed_at": NSNull(), "doc": doc])
+        XCTAssertTrue(media.contains(digest))
+        let before = try await store.load(noteID)
+        XCTAssertNil(before.pages[0].background)
+        // The PDF arrives (the next round of media): the page gets it, and the note keeps its date.
+        _ = try model.storeAsset(pdfData, mediaType: "application/pdf")
+        let drawn = await library.finishPendingPictures()
+        XCTAssertTrue(drawn.contains(id))
+        let after = try await store.load(noteID)
+        XCTAssertNotNil(after.pages[0].background)
+        XCTAssertEqual(after.revision, before.revision)
+        XCTAssertEqual(after.updatedAt, before.updatedAt)
+        XCTAssertTrue(AppCloudLibrary.loadPending()[id] == nil)
     }
 
     func testStrokesKeepToolColorAndPlace() throws {

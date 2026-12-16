@@ -230,6 +230,54 @@ struct WindowsNoteTests {
         #expect(try !WindowsNote.importing(duplicate).native)
     }
 
+    @Test func pdfBackgroundsPdfBandsAndEmojiComeAndGoBack() throws {
+        let pdf = String(repeating: "1a", count: 32), bandPDF = String(repeating: "2b", count: 32)
+        var doc = try windowsNote()
+        var pages = try #require(doc["pages"] as? [WindowsNote.JSON])
+        pages[1]["background"] = ["asset": pdf, "page": 2, "name": "contrato.pdf"]
+        doc["pages"] = pages
+        var canvas = try #require(doc["canvas"] as? WindowsNote.JSON)
+        canvas["footer"] = ["text": "", "alignment": "center", "height": 30, "image": NSNull(), "pdf": bandPDF]
+        doc["canvas"] = canvas
+        let imported = try WindowsNote.importing(doc)
+        #expect(imported.losses.isDisjoint(with: [.pageBackgrounds, .headerPDF]))
+        let second = imported.document.pages[1].id
+        #expect(imported.backgrounds[second] == WindowsNote.PDFPage(hash: pdf, page: 2))
+        #expect(imported.bandPDFs[.footer] == bandPDF)
+        #expect(imported.document.canvas.footer != nil)
+        #expect(imported.emojis.values.contains("⭐"))
+
+        // What the app does: pictures drawn from them, marked with what they stand for.
+        var note = imported.document
+        let jpeg = String(repeating: "3c", count: 32), footerPNG = String(repeating: "4d", count: 32), star = String(repeating: "5e", count: 32)
+        note.assets.append(Asset(hash: jpeg, mediaType: "image/jpeg", byteCount: 10, derivatives: [WindowsNote.pdfDerivative(.init(hash: pdf, page: 2), byteCount: 99)]))
+        note.assets.append(Asset(hash: footerPNG, mediaType: "image/png", byteCount: 10, derivatives: [WindowsNote.pdfDerivative(.init(hash: bandPDF, page: 0), byteCount: 9)]))
+        note.assets.append(Asset(hash: star, mediaType: "image/png", byteCount: 10, derivatives: [WindowsNote.emojiDerivative("⭐")]))
+        note.pages[1].background = jpeg
+        note.canvas.footer?.image = footerPNG
+        let starID = try #require(imported.emojis.first { $0.value == "⭐" }?.key)
+        let index = try #require(note.blocks.firstIndex { $0.id == starID })
+        note.blocks[index].content = .sticker(AssetReference(hash: star))
+        #expect(WindowsNote.derivedMedia(note) == [pdf, bandPDF])
+
+        let back = WindowsNote.exporting(note)
+        let backPages = try #require(back["pages"] as? [WindowsNote.JSON])
+        let bg = try #require(backPages[1]["background"] as? WindowsNote.JSON)
+        #expect(bg["asset"] as? String == pdf && bg["page"] as? Int == 2)
+        let footer = try #require((back["canvas"] as? WindowsNote.JSON)?["footer"] as? WindowsNote.JSON)
+        #expect(footer["pdf"] as? String == bandPDF && footer["image"] is NSNull)
+        let blocks = try #require(back["blocks"] as? [WindowsNote.JSON])
+        let sticker = try #require(blocks.first { $0["id"] as? String == WindowsNote.id(starID) })
+        #expect(sticker["emoji"] as? String == "⭐" && sticker["asset"] == nil)
+
+        // A picture under a page with no PDF behind it (made on the iPhone before this) goes as a picture under everything.
+        var plain = note
+        plain.assets.append(Asset(hash: String(repeating: "6f", count: 32), mediaType: "image/jpeg", byteCount: 5))
+        plain.pages[0].background = String(repeating: "6f", count: 32)
+        let under = (WindowsNote.exporting(plain)["blocks"] as? [WindowsNote.JSON] ?? []).first { $0["z"] as? Int == -1000 }
+        #expect(under?["asset"] as? String == String(repeating: "6f", count: 32))
+    }
+
     @Test func canonicalCheckIgnoresNumberFormatting() {
         let a: WindowsNote.JSON = ["x": 72.0, "b": true, "s": "á\"", "l": [1, 2.5]]
         let b: WindowsNote.JSON = ["l": [1.0, 2.5000001], "s": "á\"", "b": true, "x": 72]

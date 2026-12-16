@@ -605,7 +605,7 @@ struct EditorWorkspace: View {
                     ForEach(Self.stickerEmoji, id: \.self) { emoji in
                         Button {
                             showStickers = false
-                            if let png = Self.stickerPNG(emoji) { model.insertSticker(png: png, pageID: pageID, documentID: document.id) }
+                            if let png = AppModel.emojiPNG(emoji) { model.insertSticker(png: png, emoji: emoji, pageID: pageID, documentID: document.id) }
                         } label: { Text(emoji).font(.system(size: 40)).frame(width: 56, height: 56) }
                         .accessibilityLabel("Sticker \(emoji)")
                     }
@@ -614,18 +614,6 @@ struct EditorWorkspace: View {
             .navigationTitle("Stickers")
             .toolbar { Button("Fechar") { showStickers = false } }
         }
-    }
-
-    /// Emoji rendered once to a transparent PNG, stored like any image (hash-addressed).
-    private static func stickerPNG(_ emoji: String) -> Data? {
-        let format = UIGraphicsImageRendererFormat(); format.scale = 2; format.opaque = false
-        let size = CGSize(width: 240, height: 240)
-        let centered = NSMutableParagraphStyle(); centered.alignment = .center
-        let image = UIGraphicsImageRenderer(size: size, format: format).image { _ in
-            (emoji as NSString).draw(in: CGRect(x: 0, y: 12, width: size.width, height: size.height - 12),
-                                     withAttributes: [.font: UIFont.systemFont(ofSize: 180), .paragraphStyle: centered])
-        }
-        return image.pngData()
     }
 
     /// Tools in groups, side by side in a grid of tiles with large icons: two per row beside the

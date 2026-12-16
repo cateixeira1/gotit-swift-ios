@@ -39,7 +39,7 @@ let package = Package(
         .testTarget(name: "GotItCanvasTests", dependencies: ["GotItCanvas"]),
         .testTarget(name: "GotItDocxTests", dependencies: ["GotItDocx", "GotItDomain"], resources: [.copy("Fixtures")]),
         .testTarget(name: "GotItPDFTests", dependencies: ["GotItPDF"]),
-        .testTarget(name: "GotItVaultTests", dependencies: ["GotItVault"], resources: [.copy("CofreV1")]),
+        .testTarget(name: "GotItVaultTests", dependencies: ["GotItVault"], resources: [.copy("CofreV1"), .copy("EnvelopeV1")]),
         .testTarget(name: "GotItCloudTests", dependencies: ["GotItCloud", "GotItDomain", "GotItVault"], resources: [.copy("Fixtures")])
     ]
 )

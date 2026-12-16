@@ -1625,6 +1625,7 @@ struct AppScreen: View {
     @State private var showEquation = false
     @State private var showDiagnostics = false
     @State private var sharing: ShareFile?
+    @State private var lastShared: URL?
     @State private var wordQuestion: String?
     @State private var showTrash = false
     @State private var showBacklinks = false
@@ -1727,7 +1728,9 @@ struct AppScreen: View {
                 .sheet(isPresented: $showPage) { PageOptions(settings: document.canvas) { model.applyPageLayout($0) } }
                 .sheet(isPresented: $showDiagnostics) { DiagnosticsView(assistant: model.assistant.install == .installed ? model.assistant : nil) }
                 .sheet(isPresented: $showBacklinks) { BacklinksView(model: model, documentID: document.id) }
-                .sheet(item: $sharing) { file in ActivitySheet(url: file.url) }
+                .sheet(item: $sharing, onDismiss: { if let url = lastShared { TemporaryFiles.discard(url) } }) { file in
+                    ActivitySheet(url: file.url).onAppear { lastShared = file.url }
+                }
                 .confirmationDialog("O cofre está ligado, mas o Prumo PDF não está conectado a ele: o PDF sai sem cifra.",
                                     isPresented: Binding(get: { askPlainPrumo != nil }, set: { if !$0 { askPlainPrumo = nil } }), titleVisibility: .visible) {
                     Button("Exportar sem cifra") {

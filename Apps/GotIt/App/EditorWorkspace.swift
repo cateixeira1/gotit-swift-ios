@@ -34,6 +34,7 @@ struct EditorWorkspace: View {
     /// Video whose "Reduzir tamanho…" was chosen (asks for the quality).
     @State private var reducing: UUID?
     @State private var savingMedia: ShareFile?
+    @State private var lastSavedMedia: URL?
     @AppStorage(VideoReduction.importKey) private var videoImport = "original"
     /// "Ligar a outra nota…": the note chosen goes back to the text through `answer`.
     @State private var linking: NoteLinkRequest?
@@ -189,7 +190,9 @@ struct EditorWorkspace: View {
             Button("Bloco próprio ao lado do áudio") { Task { await model.transcribe(id, placement: .card) } }
             Button("Texto \(ItemWords(model.document).inThe), abaixo do áudio") { Task { await model.transcribe(id, placement: .text) } }
         }
-        .sheet(item: $savingMedia) { file in ActivitySheet(url: file.url) }
+        .sheet(item: $savingMedia, onDismiss: { if let url = lastSavedMedia { TemporaryFiles.discard(url) } }) { file in
+            ActivitySheet(url: file.url).onAppear { lastSavedMedia = file.url }
+        }
         .sheet(item: $linking) { request in
             NotePicker(model: model, excluding: document.id) { summary in request.answer(summary.id, summary.title) }
         }

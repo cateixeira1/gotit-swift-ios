@@ -65,6 +65,24 @@ enum TemporaryFiles {
         return UUID(uuidString: String(name.prefix(36))) != nil && (name.count == 36 || name.dropFirst(36).first == ".")
     }
 
+    /// The share sheet closed: the copy made for it goes at once (it is the document, or the vault's media, in
+    /// clear). Only a file or folder of ours right inside the temporary folder: a sealed envelope written to the
+    /// exchange folder stays (security review, 16/12/2026).
+    static func discard(_ url: URL, in folder: URL = FileManager.default.temporaryDirectory) {
+        let base = folder.resolvingSymlinksInPath().standardizedFileURL.path
+        var target = url.resolvingSymlinksInPath().standardizedFileURL
+        if target.deletingLastPathComponent().path != base { target = target.deletingLastPathComponent() }
+        guard target.deletingLastPathComponent().path == base, isOurs(target.lastPathComponent) else { return }
+        try? FileManager.default.removeItem(at: target)
+    }
+
+    /// The vault locked: every copy of ours goes now, whenever it was made.
+    static func removeAll(in folder: URL = FileManager.default.temporaryDirectory) {
+        let ours = ((try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [])
+            .filter { isOurs($0.lastPathComponent) }
+        for file in ours { try? FileManager.default.removeItem(at: file) }
+    }
+
     static func removeLeftovers(in folder: URL = FileManager.default.temporaryDirectory) {
         // Listed now, while nothing has started yet, and only what was made before this launch:
         // a file of this run is never in the list.

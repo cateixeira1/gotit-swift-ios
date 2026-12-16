@@ -133,6 +133,24 @@ public actor SQLiteStore {
         try copy.script("VACUUM INTO '\(url.path.replacingOccurrences(of: "'", with: "''"))'")
     }
 
+    /// A database from elsewhere (a backup someone else could have changed), checked before it is used:
+    /// SQLite's own check of the file, then how many documents and folders it holds (the same limits as the
+    /// restore of Got It! for Windows). Throws `corruptData` with the reason.
+    public static func inspect(at url: URL, maxDocuments: Int = 100_000, maxFolders: Int = 10_000) throws {
+        let db = try SQLiteConnection(path: url.path)
+        defer { try? db.close() }
+        try db.execute("PRAGMA trusted_schema = OFF")
+        guard case .text(let check)? = try db.execute("PRAGMA quick_check").first?.first, check == "ok" else {
+            throw PersistenceError.corruptData("o SQLite recusou o arquivo")
+        }
+        try MigrationManager.migrate(db)
+        let documents = try db.execute("SELECT count(*) FROM documents").first?.first?.int ?? 0
+        let folders = try db.execute("SELECT count(*) FROM folders").first?.first?.int ?? 0
+        guard documents <= maxDocuments, folders <= maxFolders else {
+            throw PersistenceError.corruptData("documentos ou pastas demais para uma cópia do Got It!")
+        }
+    }
+
     /// The vault the library at `url` is sealed with; nil when it is outside the vault.
     public static func vaultID(at url: URL) throws -> String? {
         guard FileManager.default.fileExists(atPath: url.path) else { return nil }

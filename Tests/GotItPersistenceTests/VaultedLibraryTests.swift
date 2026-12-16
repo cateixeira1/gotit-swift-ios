@@ -164,3 +164,20 @@ private func contains(_ data: Data, _ words: String) -> Bool { data.range(of: Da
     try await restored.close()
     try await store.close()
 }
+
+/// Security review of 16/12/2026: a backup's database is checked before it is used (as on Windows).
+@Test func inspectingABackupRefusesADamagedFileAndAcceptsAGoodOne() async throws {
+    let fixture = try Fixture(); defer { fixture.clean() }
+    let store = try SQLiteStore(url: fixture.url)
+    _ = try await store.create(CanvasDocument(title: "Nota"))
+    let copy = fixture.directory.appendingPathComponent("copia.sqlite")
+    try await store.backup(to: copy)
+    try await store.close()
+    try SQLiteStore.inspect(at: copy)
+    #expect(throws: (any Error).self) { try SQLiteStore.inspect(at: copy, maxDocuments: 0) }
+    var bytes = try Data(contentsOf: copy)
+    for i in stride(from: 4096, to: min(bytes.count, 8192), by: 1) { bytes[i] = 0xA5 }    // a page overwritten
+    let broken = fixture.directory.appendingPathComponent("quebrada.sqlite")
+    try bytes.write(to: broken)
+    #expect(throws: (any Error).self) { try SQLiteStore.inspect(at: broken) }
+}

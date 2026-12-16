@@ -153,3 +153,16 @@ private let fast = (memory: 8 * 1024, iterations: 1, lanes: 1)
     let vault = try GotItVault.load(url)
     #expect(throws: GotItVault.damaged) { try vault.unlock(password: v.password) }
 }
+
+/// Security review of 16/12/2026: a changed keyfile cannot ask Argon2id for more than 1 GiB.
+@Test func keyfileAskingTooMuchMemoryIsRefused() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let (vault, _) = try GotItVault.create(in: folder, password: "senha-de-teste-forte-9", memoryKiB: 8 * 1024, iterations: 1)
+    var json = try #require(JSONSerialization.jsonObject(with: try vault.keyfileData()) as? [String: Any])
+    var password = try #require(json["password"] as? [String: Any])
+    password["memory_kib"] = 2 * 1024 * 1024
+    json["password"] = password
+    let changed = try GotItVault.load(try JSONSerialization.data(withJSONObject: json), keyfile: vault.keyfile)
+    #expect(throws: (any Error).self) { try changed.unlock(password: "senha-de-teste-forte-9") }
+}

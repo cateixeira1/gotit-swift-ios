@@ -52,6 +52,12 @@ public struct LibraryFiles: Sendable {
         return MediaReader(sealed: try needVault().openMedia(at: url))
     }
 
+    /// Reads a file of the library's kind kept elsewhere (a copy checked before it takes its name).
+    public func reader(at url: URL, sealed: Bool) throws -> MediaReader {
+        guard sealed else { return try MediaReader(plain: url) }
+        return MediaReader(sealed: try needVault().openMedia(at: url))
+    }
+
     /// Bytes → the library. Returns the SHA-256 (hex) and the size.
     @discardableResult
     public func store(_ data: Data, ext: String = "") throws -> (digest: String, size: Int) {

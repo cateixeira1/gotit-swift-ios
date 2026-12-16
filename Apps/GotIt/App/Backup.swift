@@ -13,6 +13,8 @@ import GotItVault
 extension AppModel {
     static let backupBands = "cabecalhos.json"
     static let backupDatabase = "notes.sqlite"
+    /// The largest backup database taken (as Windows: 4 GB).
+    static let maxBackupDatabase = 4 << 30
 
     struct BackupResult { var restored: Int; var rejected: [String] }
 
@@ -98,9 +100,12 @@ extension AppModel {
         // Opened from a copy: the backup's folder is never written to.
         let working = directory.appendingPathComponent("restaurar-\(UUID().uuidString).sqlite")
         defer { for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: working.path + suffix) } }
+        let bytes = (try? database.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? .max
+        guard bytes <= Self.maxBackupDatabase else { throw BackupProblem.damaged("banco grande demais") }
         try FileManager.default.copyItem(at: database, to: working)
         let backup: SQLiteStore
         do {
+            try SQLiteStore.inspect(at: working)
             if try SQLiteStore.vaultID(at: working) != source?.vaultID { throw BackupProblem.damaged("o banco não é do cofre da cópia") }
             backup = try SQLiteStore(url: working, sealer: source.map { VaultSealer(vault: $0) })
         } catch let problem as BackupProblem { throw problem } catch { throw BackupProblem.damaged(error.localizedDescription) }
@@ -164,11 +169,18 @@ extension AppModel {
                 do {
                     if sameKeys {
                         // The same keys (or none): the file as it is, checked by reading it through.
-                        guard try Self.digest(of: try sourceFiles.reader(digest)) == digest else { throw BackupProblem.damaged("mídia") }
+                        // Copied first and checked in the copy: the backup's file could change between a check
+                        // and the copy (security review, 16/12/2026).
                         let relative = String(found.standardizedFileURL.path.dropFirst(sourceFiles.folder.standardizedFileURL.path.count)).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
                         let target = files.folder.appendingPathComponent(relative)
+                        guard !FileManager.default.fileExists(atPath: target.path) else { continue }
                         try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
-                        if !FileManager.default.fileExists(atPath: target.path) { try FileManager.default.copyItem(at: found, to: target) }
+                        let temporary = files.folder.appendingPathComponent(".\(UUID().uuidString).part")
+                        defer { try? FileManager.default.removeItem(at: temporary) }
+                        try FileManager.default.copyItem(at: found, to: temporary)
+                        let copied = try files.reader(at: temporary, sealed: files.isSealed(target))
+                        guard try Self.digest(of: copied) == digest else { throw BackupProblem.damaged("mídia") }
+                        try FileManager.default.moveItem(at: temporary, to: target)
                     } else {
                         let data = try sourceFiles.data(digest)
                         guard SHA256.hash(data: data).map({ String(format: "%02x", $0) }).joined() == digest else { throw BackupProblem.damaged("mídia") }

@@ -207,7 +207,7 @@ public final class GotItVault: @unchecked Sendable {
         subkeys.removeAll()
     }
 
-    /// The Argon2id parameters of the password wrap, checked (8 MiB–4 GiB, 1–64 passes, 1–64 lanes: a changed
+    /// The Argon2id parameters of the password wrap, checked (8 MiB–1 GiB, 1–64 passes, 1–64 lanes: a changed
     /// file cannot make the device run out of memory).
     private func passwordParameters() throws -> (memory: Int, iterations: Int, lanes: Int, salt: Data) {
         lock.lock()
@@ -217,7 +217,7 @@ public final class GotItVault: @unchecked Sendable {
               let memory = (e["memory_kib"] as? NSNumber)?.intValue,
               let iterations = (e["iterations"] as? NSNumber)?.intValue,
               let lanes = (e["lanes"] as? NSNumber)?.intValue,
-              (8 * 1024...4 * 1024 * 1024).contains(memory), (1...64).contains(iterations), (1...64).contains(lanes),
+              (8 * 1024...1024 * 1024).contains(memory), (1...64).contains(iterations), (1...64).contains(lanes),
               let salt = Self.b64(e["salt"]) else { throw Self.damaged }
         return (memory, iterations, lanes, salt)
     }

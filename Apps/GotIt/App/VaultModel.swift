@@ -93,6 +93,7 @@ extension AppModel {
         LocalSeal.vault = nil
         isLocked = true
         lockingSoon = false
+        TemporaryFiles.removeAll()          // copies made to share (Word, PDF, media) are in clear
     }
 
     /// The app left the screen or came back to it (Ajustes › Cofre › Trancar).

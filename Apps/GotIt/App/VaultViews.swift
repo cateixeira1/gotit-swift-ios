@@ -293,6 +293,7 @@ struct VaultSettingsView: View {
                 } footer: {
                     Text("Trancado, o Got It! fecha o documento e esquece as chaves, os títulos, as imagens e o índice de busca até a senha ser digitada de novo.")
                 }
+                PrumoExchangeSection(model: model)
                 Section {
                     Button("Trocar a senha…") { changing = true }
                     Button("Nova chave de recuperação…") { askNewRecovery = true }
@@ -379,5 +380,71 @@ struct DisableVaultSheet: View {
                 }
             }
         }
+    }
+}
+
+/// Ajustes › Cofre › Prumo PDF: connecting the two vaults for encrypted sending (Envelope Color v1).
+struct PrumoExchangeSection: View {
+    @Bindable var model: AppModel
+    @State private var picking = false
+    @State private var confirming: (code: String, card: ColorEnvelope.Card)?
+    @State private var note: String?
+    @State private var askDisconnect = false
+    private var exchange: AppExchange { model.exchange }
+
+    var body: some View {
+        Section {
+            LabeledContent("Pasta de troca", value: exchange.folderTitle ?? "Não escolhida")
+            Button(exchange.folderTitle == nil ? "Escolher a pasta de troca…" : "Trocar a pasta de troca…", systemImage: "folder") { picking = true }
+            if let partner = exchange.partner {
+                LabeledContent("Prumo PDF", value: "Conectado (\(partner.card.vaultID.prefix(8)))")
+                Button("Desconectar do Prumo PDF", role: .destructive) { askDisconnect = true }
+            } else {
+                Button("Conectar ao Prumo PDF…", systemImage: "link") { connect() }.accessibilityIdentifier("connectPrumo")
+            }
+            if !exchange.waiting.isEmpty {
+                Button("Receber \(exchange.waiting.count == 1 ? "1 envio" : "\(exchange.waiting.count) envios") do Prumo PDF", systemImage: "tray.and.arrow.down") {
+                    let urls = exchange.waiting
+                    Task { for url in urls { await exchange.opened(url) } }
+                }
+            }
+            if let note { Text(note).font(.footnote).foregroundStyle(.secondary) }
+        } header: {
+            Text("Envios cifrados com o Prumo PDF")
+        } footer: {
+            Text("Com os dois cofres conectados, os documentos mandados ao Prumo PDF saem cifrados para o cofre dele (.prumoenv), e os que ele manda (.gotitenv) entram direto no cofre do Got It!. A pasta de troca guarda só os cartões de conexão (chaves públicas) e os envios cifrados; use a mesma pasta nos dois apps (por exemplo, no iCloud Drive).")
+        }
+        .onAppear { exchange.refresh() }
+        .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { result in
+            guard case .success(let url) = result else { return }
+            do { try exchange.choose(url); note = nil } catch { note = "Não foi possível guardar o acesso a esta pasta. \(error.localizedDescription)" }
+        }
+        .alert("Conectar ao Prumo PDF?", isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } })) {
+            Button("Cancelar", role: .cancel) { }
+            Button("O código é igual") {
+                guard let card = confirming?.card else { return }
+                do { try exchange.connect(card); note = "Prumo PDF conectado: os documentos mandados a ele saem cifrados." }
+                catch { note = error.localizedDescription }
+            }
+        } message: {
+            Text("Confira se o Prumo PDF mostra exatamente este código:\n\n\(confirming?.code ?? "")\n\nSe o código for diferente, não conecte: alguém pode ter trocado o cartão de conexão.")
+        }
+        .confirmationDialog("Desconectar do Prumo PDF? Os documentos mandados a ele deixam de sair cifrados.", isPresented: $askDisconnect, titleVisibility: .visible) {
+            Button("Desconectar", role: .destructive) {
+                do { try exchange.disconnect() } catch { note = error.localizedDescription }
+            }
+        }
+    }
+
+    private func connect() {
+        do {
+            switch try exchange.prepareConnection() {
+            case .needsVault: note = "Ligue o cofre do Got It! primeiro. Os envios cifrados usam o cofre dos dois apps."
+            case .needsFolder: note = "Escolha a pasta de troca primeiro (a mesma que o Prumo PDF usa)."
+            case .waitingForPrumo:
+                note = "O cartão do Got It! está na pasta de troca. No Prumo PDF, ligue o cofre e escolha Conectar ao Got It! com a mesma pasta. Depois volte aqui e toque em Conectar ao Prumo PDF de novo."
+            case .confirm(let code, let card): confirming = (code, card)
+            }
+        } catch { note = "Não foi possível gravar na pasta de troca: \(error.localizedDescription)" }
     }
 }

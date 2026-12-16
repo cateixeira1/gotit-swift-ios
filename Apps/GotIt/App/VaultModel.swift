@@ -125,6 +125,7 @@ extension AppModel {
     func closeLibrary() async {
         await flushSaves()
         cloud.libraryClosed()
+        exchange.forget()
         await cloud.waitIdle()
         semantic.detach()
         assistant.clear(); assistant.scope = []
@@ -232,6 +233,8 @@ extension AppModel {
         unseal(WordLinks.file, .wordLinks)
         unseal(directory?.appendingPathComponent(AppCloud.stateFileName), .cloud)
         if let root = directory { try? FileManager.default.removeItem(at: root.appendingPathComponent("pending-edits.jsonl")) }
+        // The exchange keys with Prumo PDF lived in the vault: without it, there is no encrypted sending.
+        if let root = directory { try? FileManager.default.removeItem(at: root.appendingPathComponent(AppExchange.fileName)) }
         DerivedImages.removeAll(); PreviewCache.removeAll()
         UserDefaults.standard.removeObject(forKey: Self.cachesClearedKey)
         BiometricKey.remove()

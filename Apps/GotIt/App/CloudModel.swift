@@ -164,6 +164,7 @@ final class AppCloud {
                 failure = result.rejected.isEmpty ? nil
                     : "Itens da nuvem recusados (danificados ou fora do formato): " + result.rejected.prefix(5).joined(separator: ", ")
                 needsVault = false
+                if app.vault != nil { app.exchange.syncWithCloud(root: root, disk: CoordinatedDisk()) }
                 let drawn = await library?.finishPendingPictures() ?? []
                 if result.received + result.removed + result.conflicts > 0 || result.mediaReceived > 0 || !drawn.isEmpty {
                     await app.cloudChanged(result.receivedIDs.union(drawn))
@@ -183,6 +184,12 @@ final class AppCloud {
                 return
             }
         } while again
+    }
+
+    /// The exchange keys changed here (connected or disconnected Prumo): they go to the cloud now.
+    func exchangeChanged() {
+        guard isOn else { return }
+        Task { await sync() }
     }
 
     var statusText: String {

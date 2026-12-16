@@ -40,13 +40,18 @@ extension AppModel {
         return applied
     }
 
-    /// The note as a PDF in the temporary folder, every page at its real size.
-    func exportPDF(of document: CanvasDocument) throws -> URL {
+    /// The note as a PDF, in memory, every page at its real size.
+    func pdfData(of document: CanvasDocument) throws -> Data {
         let ids = document.pages.map(\.id)
         let pages = try ids.map { try document.pageDocument($0) }
-        let data = PagePreview.pdf(pages: pages, asset: image, drawingData: assetData,
-                                   pageIndex: { ids.firstIndex(of: $0) }, pageCount: max(1, ids.count),
-                                   note: { [noteMetadata] in noteMetadata[$0] })
+        return PagePreview.pdf(pages: pages, asset: image, drawingData: assetData,
+                               pageIndex: { ids.firstIndex(of: $0) }, pageCount: max(1, ids.count),
+                               note: { [noteMetadata] in noteMetadata[$0] })
+    }
+
+    /// The note as a PDF in the temporary folder, every page at its real size.
+    func exportPDF(of document: CanvasDocument) throws -> URL {
+        let data = try pdfData(of: document)
         let name = document.title.trimmingCharacters(in: .whitespacesAndNewlines)
             .components(separatedBy: CharacterSet(charactersIn: "/\\:?%*|\"<>")).joined(separator: "-")
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("PDF-\(UUID().uuidString)", isDirectory: true)

@@ -14,6 +14,26 @@ targets:
     platform: iOS
     sources:
       - path: App
+    # Encrypted sendings from Prumo PDF (.gotitenv, Envelope Color v1) open in Got It!.
+    info:
+      path: App/Info.plist
+      properties:
+        UTExportedTypeDeclarations:
+          - UTTypeIdentifier: br.com.colorsoftware.gotitenv
+            UTTypeDescription: Envio cifrado do Got It!
+            UTTypeConformsTo: [public.data]
+            UTTypeTagSpecification:
+              public.filename-extension: [gotitenv]
+        UTImportedTypeDeclarations:
+          - UTTypeIdentifier: br.com.colorsoftware.prumoenv
+            UTTypeDescription: Envio cifrado do Prumo PDF
+            UTTypeConformsTo: [public.data]
+            UTTypeTagSpecification:
+              public.filename-extension: [prumoenv]
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: Envio cifrado do Got It!
+            LSHandlerRank: Owner
+            LSItemContentTypes: [br.com.colorsoftware.gotitenv]
     settings:
       base:
         SUPPORTS_MACCATALYST: YES

@@ -19,7 +19,14 @@ struct GotItAppApp: App {
     @Environment(\.scenePhase) private var scenePhase
     init() { _ = TemporaryFiles.launch }
     var body: some Scene {
-        WindowGroup { RootView(model: model) }
+        WindowGroup {
+            RootView(model: model)
+                // An encrypted sending from Prumo PDF (.gotitenv) opened from Files or "Abrir em…".
+                .onOpenURL { url in
+                    guard AppExchange.isEnvelope(url) else { return }
+                    Task { await model.exchange.opened(url) }
+                }
+        }
             .onChange(of: scenePhase) { _, phase in
                 model.semantic.setActive(phase == .active)
                 model.assistant.setActive(phase == .active)
@@ -80,11 +87,13 @@ final class AppModel {
     let assistant = Assistant()
     /// The cloud folder shared with Windows and the other iPhones and iPads (Ajustes › Nuvem).
     let cloud = AppCloud()
+    let exchange = AppExchange()
 
     func start() async {
         guard store == nil, directory == nil else { return }
         registerFonts()
         cloud.app = self
+        exchange.app = self
         images.totalCostLimit = 64 * 1024 * 1024; images.countLimit = 48
         do {
             var root = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true).appendingPathComponent("GotItDemo")
@@ -136,6 +145,7 @@ final class AppModel {
         #endif
         await openOnLaunch()
         cloud.libraryOpened()
+        exchange.refresh()
     }
 
     /// What the app shows when it opens (Ajustes › Ao abrir o app).
@@ -1595,6 +1605,7 @@ struct AppScreen: View {
     @State private var showTrash = false
     @State private var showBacklinks = false
     @State private var askPDFPassword = false
+    @State private var askPlainPrumo: CanvasDocument?
     /// The PDF with a password just made: shared once its sheet has closed.
     @State private var protectedPDF: URL?
     @State private var showAssistant = false
@@ -1661,11 +1672,20 @@ struct AppScreen: View {
                                     catch { model.error = "Não foi possível criar o documento do Word: \(error.localizedDescription)" }
                                 }.accessibilityIdentifier("exportWord")
                             }
-                            // Opens in Prumo through "Abrir em…" (Prumo PDF is there when installed).
-                            Button("Exportar para o Prumo PDF", systemImage: "arrow.up.forward.app") {
-                                do { PrumoPDF.open(try model.exportPDF(of: document)) }
-                                catch { model.error = "Não foi possível criar o PDF: \(error.localizedDescription)" }
-                            }.accessibilityIdentifier("exportPrumo")
+                            // With the vault and Prumo connected: sealed for Prumo's vault (Envelope Color v1).
+                            // Otherwise it opens in Prumo through "Abrir em…" (Prumo PDF is there when installed).
+                            if model.vault != nil, model.exchange.partner != nil {
+                                Button("Enviar ao Prumo PDF (cifrado)", systemImage: "lock.doc.fill") {
+                                    do { sharing = ShareFile(url: try model.exchange.send(pdf: try model.pdfData(of: document), name: document.title + ".pdf")) }
+                                    catch { model.error = "Não foi possível criar o envio cifrado: \(error.localizedDescription)" }
+                                }.accessibilityIdentifier("sendPrumo")
+                            } else {
+                                Button("Exportar para o Prumo PDF", systemImage: "arrow.up.forward.app") {
+                                    if model.vault != nil { askPlainPrumo = document; return }
+                                    do { PrumoPDF.open(try model.exportPDF(of: document)) }
+                                    catch { model.error = "Não foi possível criar o PDF: \(error.localizedDescription)" }
+                                }.accessibilityIdentifier("exportPrumo")
+                            }
                             Button("Imprimir", systemImage: "printer") {
                                 do { PrumoPDF.print(try model.exportPDF(of: document), title: document.title) }
                                 catch { model.error = "Não foi possível criar o PDF: \(error.localizedDescription)" }
@@ -1684,6 +1704,14 @@ struct AppScreen: View {
                 .sheet(isPresented: $showDiagnostics) { DiagnosticsView(assistant: model.assistant.install == .installed ? model.assistant : nil) }
                 .sheet(isPresented: $showBacklinks) { BacklinksView(model: model, documentID: document.id) }
                 .sheet(item: $sharing) { file in ActivitySheet(url: file.url) }
+                .confirmationDialog("O cofre está ligado, mas o Prumo PDF não está conectado a ele: o PDF sai sem cifra.",
+                                    isPresented: Binding(get: { askPlainPrumo != nil }, set: { if !$0 { askPlainPrumo = nil } }), titleVisibility: .visible) {
+                    Button("Exportar sem cifra") {
+                        guard let plain = askPlainPrumo else { return }
+                        do { PrumoPDF.open(try model.exportPDF(of: plain)) }
+                        catch { model.error = "Não foi possível criar o PDF: \(error.localizedDescription)" }
+                    }
+                } message: { Text("Para mandar cifrado, conecte os dois cofres em Ajustes › Cofre › Envios cifrados com o Prumo PDF.") }
                 .sheet(isPresented: $askPDFPassword, onDismiss: {
                     if let url = protectedPDF { protectedPDF = nil; sharing = ShareFile(url: url) }
                 }) {

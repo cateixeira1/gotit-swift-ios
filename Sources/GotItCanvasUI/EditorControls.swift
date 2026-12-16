@@ -212,6 +212,14 @@ public final class EditorSession {
     @ObservationIgnored var storyCommand: ((Selector, UUID) -> Bool)?
     /// The edit menu for a selection across pages.
     @ObservationIgnored var storyMenu: (() -> UIMenu)?
+    /// "Perguntar ao assistente sobre o trecho" in the edit menu of selected text, when the host
+    /// has an assistant (as on Windows).
+    @ObservationIgnored public var askAssistant: ((String) -> Void)?
+    func askAction(_ passage: String) -> UIAction? {
+        let text = passage.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let ask = askAssistant, !text.isEmpty else { return nil }
+        return UIAction(title: "Perguntar ao assistente sobre o trecho", image: UIImage(systemName: "sparkles")) { _ in ask(text) }
+    }
     /// An object drag started on a page (that page is brought above its neighbours).
     @ObservationIgnored var objectDragBegan: ((CanvasViewController) -> Void)?
     /// For an object dropped at `frame` (in that page's view): the other page under it and the

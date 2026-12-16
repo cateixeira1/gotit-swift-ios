@@ -3,6 +3,7 @@ import PhotosUI
 import AVKit
 import UniformTypeIdentifiers
 import GotItDomain
+import GotItCloud
 import GotItCanvasUI
 
 struct EditorWorkspace: View {
@@ -29,8 +30,10 @@ struct EditorWorkspace: View {
     private struct PlayingVideo: Identifiable { let id: UUID; let player: AVPlayer }
     @State private var showStickers = false
     @State private var showAssistant = false
+    @State private var assistantPassage: String?
     /// Video whose "Reduzir tamanho…" was chosen (asks for the quality).
     @State private var reducing: UUID?
+    @State private var savingMedia: ShareFile?
     @AppStorage(VideoReduction.importKey) private var videoImport = "original"
     /// "Ligar a outra nota…": the note chosen goes back to the text through `answer`.
     @State private var linking: NoteLinkRequest?
@@ -94,7 +97,7 @@ struct EditorWorkspace: View {
             NavigationStack { toolsPanel(sheet: true).navigationTitle("Ferramentas").navigationBarTitleDisplayMode(.inline).toolbar { Button("Concluir") { showTools = false } } }
                 .presentationDetents([.medium, .large])
         }
-        .sheet(isPresented: $showAssistant) { AssistantChat(model: model) }
+        .sheet(isPresented: $showAssistant, onDismiss: { assistantPassage = nil }) { AssistantChat(model: model, passage: assistantPassage) }
         .sheet(item: $citing) { target in
             ABNTCitationSheet(passage: target.selection.passage, known: document.canvas.abntSources ?? [], assistant: model.assistant) { source, kind, page in
                 session.perform(.citation(source, kind, page: page, at: target.selection))
@@ -108,7 +111,14 @@ struct EditorWorkspace: View {
         .sheet(item: $reviewing) { reader in ProofreadSheet(model: model, reader: reader) }
         .sheet(isPresented: $showStickers) { stickerPicker.presentationDetents([.medium, .large]) }
         .sheet(item: $pageSetup) { focus in PageSetupView(model: model, settings: document.canvas, focus: focus) }
-        .onAppear { session.handwritingToText = handwritingToText; session.handwritingFont = handwritingFont }
+        .onAppear {
+            session.handwritingToText = handwritingToText; session.handwritingFont = handwritingFont
+            session.askAssistant = { passage in
+                guard model.assistant.isAvailable else { model.error = "O assistente não está disponível neste aparelho."; return }
+                session.perform(.finish)
+                assistantPassage = passage; showAssistant = true
+            }
+        }
         .onChange(of: handwritingToText) { _, on in session.handwritingToText = on }
         .onChange(of: handwritingFont) { _, name in session.handwritingFont = name }
         .fileImporter(isPresented: $importingFont, allowedContentTypes: [.font], allowsMultipleSelection: true) { result in
@@ -179,6 +189,7 @@ struct EditorWorkspace: View {
             Button("Bloco próprio ao lado do áudio") { Task { await model.transcribe(id, placement: .card) } }
             Button("Texto \(ItemWords(model.document).inThe), abaixo do áudio") { Task { await model.transcribe(id, placement: .text) } }
         }
+        .sheet(item: $savingMedia) { file in ActivitySheet(url: file.url) }
         .sheet(item: $linking) { request in
             NotePicker(model: model, excluding: document.id) { summary in request.answer(summary.id, summary.title) }
         }
@@ -294,6 +305,13 @@ struct EditorWorkspace: View {
             },
             onReplaceImage: { id, png in model.replaceImage(id, png: png, pageID: targetPage, documentID: targetDocument) })
         editor.onReduceVideo = { id in reducing = id }
+        editor.tableFromHTML = { html, width in PastedTable.table(fromHTML: html, width: width) }
+        editor.onSaveMedia = { id in
+            Task {
+                do { savingMedia = ShareFile(url: try await model.exportMedia(blockID: id)) }
+                catch { model.error = "Não foi possível preparar o arquivo: \(error.localizedDescription)" }
+            }
+        }
         editor.onPickNote = { answer in linking = NoteLinkRequest(answer: answer) }
         return editor
     }

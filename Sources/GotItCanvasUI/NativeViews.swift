@@ -500,7 +500,7 @@ final class CanvasObjectView: UIView, UIContextMenuInteractionDelegate {
         case .pdf:
             if let asset { asset.draw(in: bounds) } else { placeholder("PDF indisponível") }
         case .audio(let reference):
-            AudioArt.draw(in: bounds, seed: reference.hash, duration: audioDuration, progress: audioProgress, playing: audioPlaying)
+            AudioArt.draw(in: bounds, seed: reference.hash, duration: audioDuration, progress: audioProgress, playing: audioPlaying, name: reference.caption)
             accessibilityLabel = "Áudio"
             accessibilityValue = audioDuration.map { AudioArt.time($0) }
             accessibilityHint = audioPlaying ? "Toque para pausar" : "Toque para ouvir"
@@ -690,7 +690,17 @@ final class ConnectionView: UIView, UIContextMenuInteractionDelegate {
             })
             return UIMenu(children: colors.map { name, color in
                 UIAction(title: name) { _ in var changed = relation; var style = changed.style ?? .init(); style.color = color; changed.style = style; self.onUpdate?(changed) }
-            } + [dashes, UIAction(title: "Excluir conexão", attributes: .destructive) { _ in self.onDelete?() }])
+            } + [dashes,
+                 UIAction(title: "Linha em ângulo reto", image: UIImage(systemName: "arrow.turn.down.right"),
+                          state: relation.style?.routing == .orthogonal ? .on : .off) { _ in
+                     var changed = relation; var style = changed.style ?? .init()
+                     style.routing = style.routing == .orthogonal ? .straight : .orthogonal; changed.style = style; self.onUpdate?(changed)
+                 },
+                 UIAction(title: "Seta no fim", image: UIImage(systemName: "arrow.right"),
+                          state: (relation.style?.arrowAtEnd ?? true) ? .on : .off) { _ in
+                     var changed = relation; var style = changed.style ?? .init(); style.arrowAtEnd.toggle(); changed.style = style; self.onUpdate?(changed)
+                 },
+                 UIAction(title: "Excluir conexão", attributes: .destructive) { _ in self.onDelete?() }])
         })
     }
 }
@@ -703,7 +713,7 @@ final class ConnectionView: UIView, UIContextMenuInteractionDelegate {
         return total >= 3600 ? String(format: "%d:%02d:%02d", total / 3600, total / 60 % 60, total % 60) : String(format: "%d:%02d", total / 60, total % 60)
     }
 
-    static func draw(in bounds: CGRect, seed: String, duration: TimeInterval?, progress: Double, playing: Bool) {
+    static func draw(in bounds: CGRect, seed: String, duration: TimeInterval?, progress: Double, playing: Bool, name: String? = nil) {
         let card = UIBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), cornerRadius: min(22, bounds.height / 2))
         UIColor(hex: "#EEF2F7").setFill(); card.fill()
         UIColor(hex: "#C5CEDA").setStroke(); card.lineWidth = 1; card.stroke()
@@ -726,7 +736,14 @@ final class ConnectionView: UIView, UIContextMenuInteractionDelegate {
         let text = NSAttributedString(string: label, attributes: [.font: UIFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium), .foregroundColor: UIColor(hex: "#475569")])
         let size = text.size()
         text.draw(at: CGPoint(x: bounds.maxX - size.width - 14, y: bounds.midY - size.height / 2))
-        let wave = CGRect(x: button.maxX + 10, y: bounds.minY + 12, width: max(10, bounds.maxX - size.width - 24 - button.maxX - 10), height: bounds.height - 24)
+        var wave = CGRect(x: button.maxX + 10, y: bounds.minY + 12, width: max(10, bounds.maxX - size.width - 24 - button.maxX - 10), height: bounds.height - 24)
+        // A named audio shows its name above a lower waveform.
+        if let name, !name.isEmpty, bounds.height >= 44 {
+            let title = NSAttributedString(string: name, attributes: [.font: UIFont.systemFont(ofSize: 12, weight: .semibold), .foregroundColor: UIColor(hex: "#1E293B")])
+            let line = CGRect(x: wave.minX, y: bounds.minY + 6, width: wave.width, height: 16)
+            title.draw(with: line, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], context: nil)
+            wave = CGRect(x: wave.minX, y: line.maxY + 2, width: wave.width, height: max(6, bounds.maxY - 8 - line.maxY - 2))
+        }
         var value: UInt64 = seed.utf8.reduce(5381) { ($0 &<< 5) &+ $0 &+ UInt64($1) }
         let bars = max(4, Int(wave.width / 5))
         for index in 0..<bars {

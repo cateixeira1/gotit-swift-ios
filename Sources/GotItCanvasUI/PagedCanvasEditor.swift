@@ -533,7 +533,14 @@ public final class PagedCanvasViewController: UIViewController, UIScrollViewDele
             UIAction(title: title, image: UIImage(systemName: symbol)) { _ in edit(.format(action))() }
         })
         let all = UIAction(title: "Selecionar tudo", image: UIImage(systemName: "selection.pin.in.out")) { [weak self] _ in self?.selectWholeStory() }
-        return UIMenu(children: [copy, cut, delete, format, all])
+        var passage = ""
+        if let selection = configuration.session?.storySelection {
+            let text = storyText(selection.story)
+            let range = NSIntersectionRange(selection.range, NSRange(location: 0, length: text.length))
+            if range.length > 0 { passage = text.attributedSubstring(from: range).string }
+        }
+        let ask = configuration.session?.askAction(passage)
+        return UIMenu(children: [copy, cut, delete, format, all] + [ask].compactMap { $0 })
     }
 
     /// The whole story as attributed text, from the page documents.

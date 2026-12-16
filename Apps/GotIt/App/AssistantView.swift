@@ -7,6 +7,8 @@ import GotItPersistence
 /// suggestions for the open note; "+" chooses the notes to look in.
 struct AssistantChat: View {
     @Bindable var model: AppModel
+    /// A passage chosen with "Perguntar ao assistente sobre o trecho": the question starts with it.
+    var passage: String? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var question = ""
     @State private var choosingNotes = false
@@ -60,7 +62,10 @@ struct AssistantChat: View {
             }
         }
         .safeAreaInset(edge: .bottom) { inputBar }
-        .onAppear { Task { try? await Task.sleep(for: .milliseconds(350)); typing = true } }
+        .onAppear {
+            if let passage, question.isEmpty { question = "Explique este trecho: " + String(passage.prefix(400)) }
+            Task { try? await Task.sleep(for: .milliseconds(350)); typing = true }
+        }
     }
 
     @ViewBuilder private func bubble(_ message: AssistantMessage) -> some View {

@@ -61,6 +61,7 @@ public enum DiagramCommands {
                 var presentation = block.effectivePresentation; presentation.rotationRadians = recognized.rotationRadians
                 block.presentation = presentation
             }
+            if recognized.kind == .line { block = CanvasTransforms.snappingLine(block) }
             commands[0] = .insertBlock(block)
         }
         return commands

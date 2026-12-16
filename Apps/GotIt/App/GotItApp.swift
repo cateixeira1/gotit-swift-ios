@@ -1118,6 +1118,30 @@ final class AppModel {
         } catch { self.error = "Não foi possível reduzir o vídeo: \(error.localizedDescription)" }
     }
 
+    /// "Salvar como…" for a picture, audio, video or PDF on the page: a copy in clear, named after
+    /// its caption (or the document), for the share sheet, where "Salvar em Arquivos" is. The copy
+    /// lives in a temporary "Midia-<UUID>" folder, removed at the next launch like the other exports.
+    func exportMedia(blockID: UUID) async throws -> URL {
+        guard let document, let files, let block = document.blocks.first(where: { $0.id == blockID }),
+              let hash = block.content.assetHash, files.exists(hash) else { throw DocumentError.invalid("Arquivo indisponível") }
+        let mediaType = document.assets.first { $0.hash == hash }?.mediaType ?? "application/octet-stream"
+        let caption: String?, fallback: String
+        switch block.content {
+        case .image(let r): caption = r.caption; fallback = "Imagem"
+        case .audio(let r): caption = r.caption; fallback = "Áudio"
+        case .video(let r): caption = r.caption; fallback = "Vídeo"
+        case .pdf(let r): caption = r.caption; fallback = "PDF"
+        default: caption = nil; fallback = "Arquivo"
+        }
+        let base = [caption, document.title].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty } ?? fallback
+        let name = String(base.components(separatedBy: CharacterSet(charactersIn: "/\\:?%*|\"<>")).joined(separator: "-").prefix(80))
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("Midia-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let url = folder.appendingPathComponent(name + Self.extensionMeta(mediaType))
+        try await Task.detached(priority: .userInitiated) { try files.reader(hash).copy(to: url) }.value
+        return url
+    }
+
     /// Size of a stored asset, for the reduce dialog.
     func assetBytes(_ hash: String) -> Int64 { document?.assets.first { $0.hash == hash }?.byteCount ?? 0 }
 

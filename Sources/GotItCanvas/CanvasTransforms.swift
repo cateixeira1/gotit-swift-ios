@@ -121,6 +121,15 @@ public extension CanvasTransforms {
         return degrees >= 179.95 ? 0 : degrees
     }
 
+    /// A line or arrow drawn close to 0°, 45°, 90° or 135° lands exactly on it (as lines do on
+    /// Windows); any other block, or a line further than `tolerance` degrees away, stays as it is.
+    public static func snappingLine(_ block: CanvasBlock, tolerance: Double = 7) -> CanvasBlock {
+        guard let slope = lineSlope(of: block) else { return block }
+        let target = (slope / 45).rounded() * 45
+        guard abs(slope - target) <= tolerance, abs(slope - target) > 0.001 else { return block }
+        return settingAngle(of: block, degrees: target) ?? block
+    }
+
     /// The block at an exact angle: objects turn around their middle (clockwise, without changing
     /// size); lines and arrows get that slope, keeping their middle, length and direction.
     public static func settingAngle(of block: CanvasBlock, degrees: Double) -> CanvasBlock? {

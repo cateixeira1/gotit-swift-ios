@@ -3,6 +3,7 @@ import SwiftUI
 import UIKit
 import PencilKit
 import AVFoundation
+import UniformTypeIdentifiers
 import GotItDomain
 import GotItCanvas
 
@@ -48,6 +49,10 @@ public struct CanvasEditor: UIViewControllerRepresentable {
     public var onPlayVideo: ((UUID) -> Void)?
     /// "Reduzir tamanho…" on a video block: the host offers a smaller copy.
     public var onReduceVideo: ((UUID) -> Void)?
+    /// "Salvar … como…" on a picture, audio, video or PDF: the host hands a copy to the share sheet.
+    public var onSaveMedia: ((UUID) -> Void)?
+    /// Reads the first table of pasted HTML (Word, Excel, a web page) at the given width; nil when none.
+    public var tableFromHTML: ((String, Double) -> CanvasTable?)?
     /// "Ligar a outra nota…": the host lets the user pick a note and answers with it (id, title).
     public var onPickNote: ((@escaping @MainActor (UUID, String) -> Void) -> Void)?
 
@@ -109,7 +114,18 @@ final class FlowTextView: UITextView {
     var storyCommand: ((Selector) -> Bool)?
     override func copy(_ sender: Any?) { if storyCommand?(#selector(copy(_:))) != true { super.copy(sender) } }
     override func cut(_ sender: Any?) { if storyCommand?(#selector(cut(_:))) != true { super.cut(sender) } }
-    override func paste(_ sender: Any?) { if storyCommand?(#selector(paste(_:))) != true { super.paste(sender) } }
+    /// A table copied from Word or Excel becomes a table block instead of loose text.
+    var pasteTable: (() -> Bool)?
+    override func paste(_ sender: Any?) {
+        if storyCommand?(#selector(paste(_:))) == true || pasteTable?() == true { return }
+        super.paste(sender)
+    }
+    /// "Colar sem formatação": the copied words take the formatting where they land.
+    @objc func pastePlain(_ sender: Any?) {
+        guard let string = UIPasteboard.general.string, !string.isEmpty else { return }
+        if storyCommand?(#selector(paste(_:))) == true { return }   // across pages the story pastes plain text already
+        insertText(string)
+    }
     override func selectAll(_ sender: Any?) { if storyCommand?(#selector(selectAll(_:))) != true { super.selectAll(sender) } }
     override func unmarkText() {
         let wasMarked = markedTextRange != nil
@@ -1130,6 +1146,10 @@ public final class CanvasViewController: UIViewController, UIScrollViewDelegate,
             guard let self, let text, let id = self.textIDs[ObjectIdentifier(text)] else { return false }
             return self.configuration.session?.storyCommand?(selector, id) ?? false
         }
+        text.pasteTable = { [weak self, weak text] in
+            guard let self, let text else { return false }
+            return self.pasteTable(into: text)
+        }
         text.delegate = self; text.backgroundColor = .clear
         text.textContainerInset = UIEdgeInsets(top: 4, left: 4, bottom: 4, right: 4)
         text.isScrollEnabled = true
@@ -1328,13 +1348,19 @@ public final class CanvasViewController: UIViewController, UIScrollViewDelegate,
     public func textView(_ textView: UITextView, editMenuForTextIn range: NSRange, suggestedActions: [UIMenuElement]) -> UIMenu? {
         if let session = configuration.session, let selection = session.storySelection, let id = textIDs[ObjectIdentifier(textView)],
            session.fragmentRanges[id]?.story == selection.story, let menu = session.storyMenu { return menu() }
+        let selected = range.length > 0 ? ((textView.text ?? "") as NSString).substring(with: NSIntersectionRange(range, NSRange(location: 0, length: (textView.text ?? "").utf16.count))) : ""
+        let ask = configuration.session?.askAction(selected)
+        let plain: UIAction? = textView.isEditable && UIPasteboard.general.hasStrings
+            ? UIAction(title: "Colar sem formatação", image: UIImage(systemName: "doc.plaintext")) { [weak textView] _ in (textView as? FlowTextView)?.pastePlain(nil) }
+            : nil
         // On a link to another note: "Abrir" first (links cannot be tapped open while editing).
-        guard let target = linkedNote(in: textView, at: range) else { return nil }
+        let extras = [plain, ask].compactMap { $0 }
+        guard let target = linkedNote(in: textView, at: range) else { return extras.isEmpty ? nil : UIMenu(children: suggestedActions + extras) }
         let title = configuration.note(target)?.title
         let open = UIAction(title: title.map { "Abrir “\($0)”" } ?? "Abrir documento", image: UIImage(systemName: "arrow.up.right.square")) { [weak self] _ in
             self?.configuration.onOpenNote(target)
         }
-        return UIMenu(children: [open] + suggestedActions)
+        return UIMenu(children: [open] + suggestedActions + extras)
     }
 
     /// The note linked from the text at `range` (or just before the caret).
@@ -1936,6 +1962,28 @@ public final class CanvasViewController: UIViewController, UIScrollViewDelegate,
         pendingFocusID = block.id
         configuration.onCommands([.insertBlock(block)])
     }
+    /// HTML with a table on the pasteboard, pasted into a text box: the table goes in as a table
+    /// block just below the caret, as wide as the box (Word and Excel tables, as on Windows).
+    func pasteTable(into text: UITextView) -> Bool {
+        guard text !== cellEditor, let parse = configuration.tableFromHTML,
+              let id = textIDs[ObjectIdentifier(text)],
+              let block = configuration.document.blocks.first(where: { $0.id == id }), block.parentID == nil,
+              let data = UIPasteboard.general.data(forPasteboardType: UTType.html.identifier),
+              let html = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1),
+              html.range(of: "<table", options: .caseInsensitive) != nil else { return false }
+        let box = text.convert(text.bounds, to: surface)
+        let size = configuration.document.canvas.size
+        let width = max(120, min(Double(box.width) - 8, size.width - Double(box.minX) - 24))
+        guard let table = parse(html, width) else { return false }
+        let caret = text.selectedTextRange.map { text.caretRect(for: $0.end) } ?? .zero
+        let below = text.convert(CGPoint(x: 0, y: caret.maxY + 6), to: surface)
+        let origin = CGPoint(x: box.minX + 4, y: min(max(0, below.y), CGFloat(max(0, size.height - table.height))))
+        let inserted = CanvasBlock(order: nextOrder, layout: .init(mode: .absolute,
+            frame: .init(x: Double(origin.x), y: Double(origin.y), width: table.width, height: table.height)), content: .table(table))
+        configuration.onCommands([.insertBlock(inserted)])
+        return true
+    }
+
     private func insertTable(at point: CGPoint) {
         let size = configuration.document.canvas.size
         let width = max(120, min(480, size.width - point.x - 24))
@@ -2494,6 +2542,19 @@ public final class CanvasViewController: UIViewController, UIScrollViewDelegate,
                 self?.editCaption(block)
             }, at: 0)
         }
+        if case .audio = block.content {
+            actions.insert(UIAction(title: "Renomear…", image: UIImage(systemName: "pencil")) { [weak self] _ in self?.editCaption(block) }, at: 0)
+        }
+        if let save = configuration.onSaveMedia {
+            let title: String? = switch block.content {
+            case .image: "Salvar a imagem como…"
+            case .audio: "Salvar o áudio como…"
+            case .video: "Salvar o vídeo como…"
+            case .pdf: "Salvar o PDF como…"
+            default: nil
+            }
+            if let title { actions.append(UIAction(title: title, image: UIImage(systemName: "square.and.arrow.down")) { _ in save(id) }) }
+        }
         switch block.content {
         case .image, .sticker:
             if croppingID == id {
@@ -2569,20 +2630,27 @@ public final class CanvasViewController: UIViewController, UIScrollViewDelegate,
     }
 
     /// The caption shown under an image (searchable; it goes into exported PDFs too).
+    /// A picture's caption, or an audio's name (shown on its player, as on Windows).
     private func editCaption(_ block: CanvasBlock) {
-        guard case .image(let reference) = block.content else { return }
-        let alert = UIAlertController(title: "Legenda", message: "Aparece embaixo da imagem.", preferredStyle: .alert)
-        alert.addTextField { $0.text = reference.caption; $0.placeholder = "Figura 1 — Descrição"; $0.autocapitalizationType = .sentences }
+        let reference: AssetReference, wrap: (AssetReference) -> BlockContent
+        switch block.content {
+        case .image(let r): reference = r; wrap = { .image($0) }
+        case .audio(let r): reference = r; wrap = { .audio($0) }
+        default: return
+        }
+        let isAudio = { if case .audio = block.content { return true } else { return false } }()
+        let alert = UIAlertController(title: isAudio ? "Nome do áudio" : "Legenda", message: isAudio ? nil : "Aparece embaixo da imagem.", preferredStyle: .alert)
+        alert.addTextField { $0.text = reference.caption; $0.placeholder = isAudio ? "Reunião de 16/12" : "Figura 1 — Descrição"; $0.autocapitalizationType = .sentences }
         alert.addAction(UIAlertAction(title: "Cancelar", style: .cancel))
         if !(reference.caption ?? "").isEmpty {
             alert.addAction(UIAlertAction(title: "Remover", style: .destructive) { [weak self] _ in
-                var changed = block; var ref = reference; ref.caption = nil; changed.content = .image(ref)
+                var changed = block; var ref = reference; ref.caption = nil; changed.content = wrap(ref)
                 self?.configuration.onCommands([.replaceBlock(changed)])
             })
         }
         alert.addAction(UIAlertAction(title: "Salvar", style: .default) { [weak self, weak alert] _ in
             let text = (alert?.textFields?.first?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            var changed = block; var ref = reference; ref.caption = text.isEmpty ? nil : text; changed.content = .image(ref)
+            var changed = block; var ref = reference; ref.caption = text.isEmpty ? nil : text; changed.content = wrap(ref)
             self?.configuration.onCommands([.replaceBlock(changed)])
         })
         present(alert, animated: true)

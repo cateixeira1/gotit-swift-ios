@@ -84,7 +84,10 @@ final class CloudAppTests: XCTestCase {
         let star = try XCTUnwrap(received.blocks.first { $0.id.uuidString.lowercased().hasSuffix("000000000004") })
         guard case .sticker(let starRef) = star.content else { return XCTFail("emoji não virou figurinha: \(star.content)") }
         XCTAssertEqual(WindowsNote.emoji(of: received.assets.first { $0.hash == starRef.hash }), "⭐")
-        let background = try XCTUnwrap(received.pages[1].background)
+        // Found by its id: the text laid out on the iPhone may need a page of its own in between.
+        let pdfPageID = try XCTUnwrap(UUID(uuidString: try XCTUnwrap(pages[1]["id"] as? String)))
+        let pdfPage = try XCTUnwrap(received.pages.first { $0.id == pdfPageID }, "páginas: \(received.pages.map(\.id))")
+        let background = try XCTUnwrap(pdfPage.background, "páginas: \(received.pages.map { ($0.id, $0.background) })")
         XCTAssertEqual(WindowsNote.pdfPage(of: received.assets.first { $0.hash == background }), WindowsNote.PDFPage(hash: pdf.hash, page: 1))
         XCTAssertNotNil(model.image(background))
 
@@ -96,7 +99,8 @@ final class CloudAppTests: XCTestCase {
         let backBlocks = backDoc["blocks"] as? [[String: Any]] ?? []
         XCTAssertEqual(backBlocks.first { ($0["id"] as? String)?.hasSuffix("000000000004") == true }?["emoji"] as? String, "⭐")
         let backPages = backDoc["pages"] as? [[String: Any]] ?? []
-        XCTAssertEqual((backPages[1]["background"] as? [String: Any])?["asset"] as? String, pdf.hash)
+        let backPDFPage = backPages.first { ($0["id"] as? String)?.lowercased() == pdfPageID.uuidString.lowercased() }
+        XCTAssertEqual((backPDFPage?["background"] as? [String: Any])?["asset"] as? String, pdf.hash)
         let sentMedia = try await library.cloudMedia(of: id)
         XCTAssertTrue(sentMedia.contains(pdf.hash))
     }

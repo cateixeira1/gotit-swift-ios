@@ -8,6 +8,8 @@ import GotItVault
 struct RootView: View {
     @Bindable var model: AppModel
     @Environment(\.scenePhase) private var scenePhase
+    @AppStorage(ScreenCapture.settingKey) private var hideFromCapture = false
+    @State private var captured = ScreenCapture.isCaptured
 
     var body: some View {
         ZStack {
@@ -16,9 +18,17 @@ struct RootView: View {
                 VaultCover { ProgressView(); Text(work).multilineTextAlignment(.center) }
             } else if model.vault != nil, !model.isLocked, scenePhase != .active || model.lockingSoon {
                 VaultCover { Image(systemName: "lock.fill").font(.largeTitle); Text("Got It!").font(.title2.weight(.semibold)) }
+            } else if hideFromCapture, captured {
+                // The screen is being recorded, mirrored or shared (AirPlay, a video call, QuickTime).
+                VaultCover {
+                    Image(systemName: "eye.slash").font(.largeTitle)
+                    Text("O Got It! fica escondido enquanto a tela é gravada ou espelhada.")
+                }
             }
         }
         .task { await model.start() }
+        .onReceive(NotificationCenter.default.publisher(for: UIScreen.capturedDidChangeNotification)) { _ in captured = ScreenCapture.isCaptured }
+        .onChange(of: scenePhase) { _, _ in captured = ScreenCapture.isCaptured }
     }
 }
 
@@ -446,5 +456,15 @@ struct PrumoExchangeSection: View {
             case .confirm(let code, let card): confirming = (code, card)
             }
         } catch { note = "Não foi possível gravar na pasta de troca: \(error.localizedDescription)" }
+    }
+}
+
+/// "Esconder o Got It! em gravações e espelhamento de tela" (as "Esconder em capturas" on Windows).
+/// iOS has no public way to keep a window out of screenshots (Apple, Developer Forums, thread 824922): what it
+/// tells is whether the screen is being recorded, mirrored or shared, and then the app covers itself.
+enum ScreenCapture {
+    static let settingKey = "esconderEmCapturas"
+    @MainActor static var isCaptured: Bool {
+        UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.contains { $0.screen.isCaptured }
     }
 }

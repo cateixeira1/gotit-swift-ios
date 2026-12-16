@@ -7,6 +7,7 @@ struct AppSettingsView: View {
     @Bindable var model: AppModel
     @Environment(\.dismiss) private var dismiss
     @State private var fontName: String? = AppFonts.defaultName
+    @AppStorage(ScreenCapture.settingKey) private var hideFromCapture = false
 
     var body: some View {
         NavigationStack {
@@ -43,7 +44,11 @@ struct AppSettingsView: View {
                         }
                     }
                     .accessibilityIdentifier("vaultSettings")
-                } header: { Text("Segurança") }
+                    Toggle("Esconder em gravações e espelhamento de tela", isOn: $hideFromCapture)
+                        .accessibilityIdentifier("hideFromCapture")
+                } header: { Text("Segurança") } footer: {
+                    Text("Ligado, o Got It! se cobre enquanto a tela é gravada, espelhada ou compartilhada (AirPlay, chamadas de vídeo). O iOS não permite que um app esconda o conteúdo de uma captura de tela comum (botões laterais).")
+                }
 
                 Section {
                     NavigationLink {

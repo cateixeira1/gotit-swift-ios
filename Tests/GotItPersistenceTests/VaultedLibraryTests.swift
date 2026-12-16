@@ -145,3 +145,22 @@ private func contains(_ data: Data, _ words: String) -> Bool { data.range(of: Da
     let other = FakeSealer(vaultID: String(repeating: "f", count: 32))
     #expect(throws: (any Error).self) { try PendingEditJournal(url: url, sealer: LineSealer(seal: { try other.seal($0, aad: "journal") }, open: { try other.open($0, aad: "journal") })) }
 }
+
+@Test func backupOfASealedLibraryStaysSealedAndOpens() async throws {
+    let fixture = try Fixture(); defer { fixture.clean() }
+    let vault = FakeSealer(vaultID: "0123456789abcdef0123456789abcdef")
+    try SQLiteStore.convert(url: fixture.url, from: nil, to: vault)
+    let store = try SQLiteStore(url: fixture.url, sealer: vault)
+    let note = try await store.create(CanvasDocument(title: "Acordo sigiloso"))
+    _ = try await store.execute([.insertBlock(text("Testemunha Joaquim"))], documentID: note.id, expectedRevision: 0)
+    #expect(try await store.search("joaquim").count == 1)     // the TEMP index exists on this connection
+    let copy = fixture.directory.appendingPathComponent("copia.sqlite")
+    try await store.backup(to: copy)
+    let bytes = try Data(contentsOf: copy)
+    #expect(!contains(bytes, "Joaquim") && !contains(bytes, "sigiloso"))
+    let restored = try SQLiteStore(url: copy, sealer: vault)
+    #expect(try await restored.load(note.id).title == "Acordo sigiloso")
+    #expect(try await restored.search("joaquim").count == 1)
+    try await restored.close()
+    try await store.close()
+}

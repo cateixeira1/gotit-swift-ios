@@ -84,6 +84,8 @@ public struct Folder: Equatable, Sendable, Identifiable {
 /// Offline document repository. No async suspension occurs inside a database transaction.
 public actor SQLiteStore {
     private let db: SQLiteConnection
+    /// The database file (for the backup's second connection).
+    private let path: String
     private let historyLimit: Int
     private let historyByteLimit: Int
     private var cachedDocument: CanvasDocument?
@@ -113,6 +115,7 @@ public actor SQLiteStore {
             try VaultedLibrary.useMemoryIndexes(db)
         }
         self.db = db
+        self.path = url.path
         self.seal = RowSeal(sealer: sealer)
         self.historyLimit = historyLimit
         self.historyByteLimit = historyByteLimit
@@ -123,7 +126,11 @@ public actor SQLiteStore {
     /// A compact copy of the whole library (sealed rows stay sealed) in a new file: the backup's database.
     public func backup(to url: URL) throws {
         guard !FileManager.default.fileExists(atPath: url.path) else { throw PersistenceError.corruptData("A cópia já existe.") }
-        try db.script("VACUUM INTO '\(url.path.replacingOccurrences(of: "'", with: "''"))'")
+        // From a second connection: in the vault this one has TEMP tables and indexes with the same names as
+        // the file's, and VACUUM INTO, re-creating the file's schema here, ran into them.
+        let copy = try SQLiteConnection(path: path)
+        defer { try? copy.close() }
+        try copy.script("VACUUM INTO '\(url.path.replacingOccurrences(of: "'", with: "''"))'")
     }
 
     /// The vault the library at `url` is sealed with; nil when it is outside the vault.

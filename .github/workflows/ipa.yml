@@ -55,6 +55,13 @@ jobs:
           lipo -info "$APP/GotItApp" | tee /dev/stderr | grep -q arm64
           # The on-device model runtime (search by meaning) must travel inside the app.
           test -d "$APP/Frameworks/CLiteRTLM.framework"
+          # The prebuilt LiteRT-LM framework carries ~23 MB of local (non-exported) symbols, used only for
+          # debugging it. strip -x keeps every exported symbol, which is all the app links and loads.
+          FW="$APP/Frameworks/CLiteRTLM.framework/CLiteRTLM"
+          ls -l "$FW"
+          strip -x "$FW"
+          ls -l "$FW"
+          nm -gU "$FW" | grep -q -i "litert" || { echo "exported symbols missing after strip"; exit 1; }
           mkdir -p "$RUNNER_TEMP/ipa/Payload"
           cp -R "$APP" "$RUNNER_TEMP/ipa/Payload/"
           cd "$RUNNER_TEMP/ipa"

@@ -43,6 +43,7 @@ jobs:
           -derivedDataPath "$RUNNER_TEMP/GotItDevice"
           CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
           MARKETING_VERSION=$APP_VERSION
+          DEPLOYMENT_POSTPROCESSING=YES STRIP_INSTALLED_PRODUCT=YES
           CURRENT_PROJECT_VERSION=${{ github.run_number }}
           INFOPLIST_KEY_CFBundleDisplayName="Got It!"
           build
@@ -67,7 +68,9 @@ jobs:
           # The 40 largest files and folders, in KB, to see what takes space.
           du -ak "$APP" | sort -rn | head -40
           # Size of each code section of the main binary.
-          size -m "$APP/GotItApp" | grep -E "Segment|Section|total" | head -40 || true
+          size -m "$APP/GotItApp" | grep -E "Segment|total" | head -20 || true
+          lipo -info "$APP/Frameworks/CLiteRTLM.framework/CLiteRTLM" || true
+          size -m "$APP/Frameworks/CLiteRTLM.framework/CLiteRTLM" | grep -E "Segment|total" | head -20 || true
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: GotIt-ipa-${{ github.run_number }}

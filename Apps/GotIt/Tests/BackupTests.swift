@@ -56,14 +56,16 @@ final class BackupTests: XCTestCase {
         XCTAssertNil(database.range(of: Data("Contrato sigiloso".utf8)))
 
         // The same library: a deleted note comes back, an existing one is not duplicated.
-        let summary = try await XCTUnwrap(storeA.listDocuments().first { $0.id == note.id })
+        let listedA = try await storeA.listDocuments()
+        let summary = try XCTUnwrap(listedA.first { $0.id == note.id })
         try await storeA.deleteDocument(note.id, expectedRevision: summary.revision)
         var result = try await a.restore(from: backup)
         XCTAssertEqual(result.restored, 1)
         XCTAssertTrue(result.rejected.isEmpty, "\(result.rejected)")
         result = try await a.restore(from: backup)
         XCTAssertEqual(result.restored, 0)
-        XCTAssertEqual(try await storeA.listDocuments().filter { $0.id == note.id }.count, 1)
+        let againA = try await storeA.listDocuments()
+        XCTAssertEqual(againA.filter { $0.id == note.id }.count, 1)
 
         // Another library in another vault: the backup's password, then everything comes, the picture included.
         let b = try library("b", password: "senha do cofre B 2026")
@@ -77,7 +79,8 @@ final class BackupTests: XCTestCase {
         let storeB = try XCTUnwrap(b.store)
         let restored = try await storeB.load(note.id)
         XCTAssertEqual(restored.title, "Contrato sigiloso")
-        XCTAssertEqual(try await storeB.listDocuments().first { $0.id == note.id }?.folderID, folderA.id)
+        let listedB = try await storeB.listDocuments()
+        XCTAssertEqual(listedB.first { $0.id == note.id }?.folderID, folderA.id)
         XCTAssertEqual(try b.files?.data(asset.hash), png)
 
         // A changed picture in the backup is refused.

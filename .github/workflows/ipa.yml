@@ -20,6 +20,8 @@ jobs:
   ipa:
     runs-on: macos-26
     timeout-minutes: 30
+    env:
+      APP_VERSION: "0.5"
     steps:
       # Pinned to the commit v4 pointed to on 2026-11-15: a tag can be moved to other code, a commit cannot.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -40,7 +42,7 @@ jobs:
           -destination 'generic/platform=iOS'
           -derivedDataPath "$RUNNER_TEMP/GotItDevice"
           CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
-          MARKETING_VERSION=0.5
+          MARKETING_VERSION=$APP_VERSION
           CURRENT_PROJECT_VERSION=${{ github.run_number }}
           INFOPLIST_KEY_CFBundleDisplayName="Got It!"
           build
@@ -56,8 +58,16 @@ jobs:
           cp -R "$APP" "$RUNNER_TEMP/ipa/Payload/"
           cd "$RUNNER_TEMP/ipa"
           SHORT_SHA=$(echo "$GITHUB_SHA" | cut -c1-7)
-          zip -qry "GotIt-0.3-${{ github.run_number }}-$SHORT_SHA.ipa" Payload
+          zip -qry "GotIt-$APP_VERSION-${{ github.run_number }}-$SHORT_SHA.ipa" Payload
           ls -l *.ipa
+      - name: App size report
+        run: |
+          APP="$RUNNER_TEMP/GotItDevice/Build/Products/Release-iphoneos/GotItApp.app"
+          du -sh "$APP"
+          # The 40 largest files and folders, in KB, to see what takes space.
+          du -ak "$APP" | sort -rn | head -40
+          # Size of each code section of the main binary.
+          size -m "$APP/GotItApp" | grep -E "Segment|Section|total" | head -40 || true
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: GotIt-ipa-${{ github.run_number }}

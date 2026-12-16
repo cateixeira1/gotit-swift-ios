@@ -1346,7 +1346,7 @@ final class AppModel {
     }
 
     /// Written beside the notes, protected like them (unreadable while the device is locked).
-    private func saveBandLibrary() {
+    func saveBandLibrary() {
         guard let url = bandLibraryURL else { return }
         do {
             let data = try JSONEncoder().encode(bandLibrary)

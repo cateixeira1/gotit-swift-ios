@@ -35,6 +35,7 @@ public enum ColorEnvelope {
         public let kind: Kind
         public let message: String
         public var errorDescription: String? { message }
+        public init(kind: Kind, message: String) { self.kind = kind; self.message = message }
         static let notEnvelope = Failure(kind: .notEnvelope, message: "Este arquivo não é um envio cifrado da Color Software.")
         static let damaged = Failure(kind: .damaged, message: "O envio cifrado está danificado ou foi alterado.")
         static let notForThisVault = Failure(kind: .notForThisVault, message: "Este envio cifrado foi feito para outro cofre.")

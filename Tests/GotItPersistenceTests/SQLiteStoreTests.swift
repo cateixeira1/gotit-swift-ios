@@ -1013,3 +1013,21 @@ private func indexAll(_ store: SQLiteStore, model: String = "fake") async throws
     try await store.putFolder(id: folder, name: "Outro nome", createdAt: Date())
     #expect(try await store.listFolders().map(\.name) == ["Outro nome"])
 }
+
+@Test func backupIsAWholeCompactCopy() async throws {
+    let fixture = try DatabaseFixture(); defer { fixture.clean() }
+    let store = try SQLiteStore(url: fixture.url)
+    let document = multimediaDocument()
+    try await store.create(document)
+    let folder = try await store.createFolder(named: "Contratos")
+    try await store.moveDocument(document.id, to: folder.id)
+    let copy = fixture.directory.appendingPathComponent("cópia 'um'.sqlite")
+    try await store.backup(to: copy)
+    await #expect(throws: (any Error).self) { try await store.backup(to: copy) }
+    try await store.close()
+    let restored = try SQLiteStore(url: copy)
+    #expect(try await restored.load(document.id) == document)
+    #expect(try await restored.listDocuments().first?.folderID == folder.id)
+    #expect(try await restored.listFolders().map(\.name) == ["Contratos"])
+    try await restored.close()
+}

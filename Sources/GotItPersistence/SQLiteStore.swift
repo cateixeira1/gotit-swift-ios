@@ -120,6 +120,12 @@ public actor SQLiteStore {
 
     public func close() throws { try db.close() }
 
+    /// A compact copy of the whole library (sealed rows stay sealed) in a new file: the backup's database.
+    public func backup(to url: URL) throws {
+        guard !FileManager.default.fileExists(atPath: url.path) else { throw PersistenceError.corruptData("A cópia já existe.") }
+        try db.script("VACUUM INTO '\(url.path.replacingOccurrences(of: "'", with: "''"))'")
+    }
+
     /// The vault the library at `url` is sealed with; nil when it is outside the vault.
     public static func vaultID(at url: URL) throws -> String? {
         guard FileManager.default.fileExists(atPath: url.path) else { return nil }

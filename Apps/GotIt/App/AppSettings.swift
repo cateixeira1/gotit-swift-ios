@@ -54,7 +54,13 @@ struct AppSettingsView: View {
                         }
                     }
                     .accessibilityIdentifier("cloudSettings")
-                } header: { Text("Sincronização") }
+                    NavigationLink {
+                        BackupSettingsView(model: model)
+                    } label: {
+                        Label("Cópia de segurança", systemImage: "externaldrive")
+                    }
+                    .accessibilityIdentifier("backupSettings")
+                } header: { Text("Sincronização e cópia") }
 
                 Section {
                     if model.semantic.isAvailable {

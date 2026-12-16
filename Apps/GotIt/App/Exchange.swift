@@ -88,7 +88,7 @@ final class AppExchange {
     }
 
     func myCard() throws -> ColorEnvelope.Card? {
-        guard let vault = app?.vault, let identity = try identity() else { return nil }
+        guard let vault = app?.vault, let identity = try self.identity() else { return nil }
         return try identity.card(app: Self.me, vaultID: vault.vaultID)
     }
 
@@ -97,11 +97,11 @@ final class AppExchange {
 
     /// Reads the partner again and looks for envelopes waiting in the folder.
     func refresh() {
-        partner = (try? identity(creating: false))?.partner(app: Self.peer)
+        partner = (try? self.identity(creating: false))?.partner(app: Self.peer)
         waiting = lookForEnvelopes()
         if !queued.isEmpty, app?.store != nil, app?.isLocked == false {
             let urls = queued; queued = []
-            Task { for url in urls { await opened(url) } }
+            Task { for url in urls { await self.opened(url) } }
         }
     }
 
@@ -140,14 +140,14 @@ final class AppExchange {
     }
 
     func connect(_ card: ColorEnvelope.Card) throws {
-        guard var identity = try identity() else { throw GotItVault.locked }
+        guard var identity = try self.identity() else { throw GotItVault.locked }
         try identity.add(card)
         try save(identity)
         app?.cloud.exchangeChanged()
     }
 
     func disconnect() throws {
-        guard var identity = try identity(creating: false), let partner else { return }
+        guard var identity = try self.identity(creating: false), let partner else { return }
         identity.remove(partner.card)
         try save(identity)
         app?.cloud.exchangeChanged()
@@ -158,7 +158,7 @@ final class AppExchange {
     /// The PDF (in memory) sealed for the connected Prumo vault: written to the exchange folder (or, without
     /// one, to the temporary folder) as "<name>.prumoenv". Returns where, to offer it to share.
     func send(pdf: Data, name: String) throws -> URL {
-        guard let app, let vault = app.vault, let identity = try identity(), let partner else { throw GotItVault.locked }
+        guard let app, let vault = app.vault, let identity = try self.identity(), let partner else { throw GotItVault.locked }
         let fileName = ColorEnvelope.safeName(name)
         let meta: [String: Any] = ["name": fileName, "kind": "pdf", "from_app": Self.me,
                                    "from_version": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"]
@@ -185,7 +185,7 @@ final class AppExchange {
         }
         let access = url.startAccessingSecurityScopedResource()
         defer { if access { url.stopAccessingSecurityScopedResource() } }
-        guard let identity = try identity() else { throw GotItVault.locked }
+        guard let identity = try self.identity() else { throw GotItVault.locked }
         let opened = try coordinated(url, writing: false) { try ColorEnvelope.open(fileAt: $0, as: identity, vaultID: vault.vaultID) }
         let name = ColorEnvelope.safeName(opened.meta["name"])
         guard name.lowercased().hasSuffix(".pdf"), opened.data.prefix(5) == Data("%PDF-".utf8) else {
@@ -218,7 +218,7 @@ final class AppExchange {
     // MARK: The cloud carries the keys (as Got It! for Windows 0.6.4)
 
     /// After a round of the sealed cloud: troca.gotit here and in the cloud folder become one.
-    func syncWithCloud(root: URL, disk: CloudDisk) {
+    func syncWithCloud(root: URL, disk: any CloudDisk) {
         guard let app, let vault = app.vault, !app.isLocked, let file = localFile else { return }
         let cloudFile = root.appendingPathComponent(Self.fileName)
         let local = (try? Data(contentsOf: file)).map { ($0, (try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast) }
@@ -239,9 +239,9 @@ final class AppExchange {
         var failure: NSError?, result: Result<T, Error>?
         let coordinator = NSFileCoordinator()
         if writing {
-            coordinator.coordinate(writingItemAt: url, options: .forDeleting, error: &failure) { result = Result { try body($0) } }
+            coordinator.coordinate(writingItemAt: url, options: .forDeleting, error: &failure) { target in result = Result { try body(target) } }
         } else {
-            coordinator.coordinate(readingItemAt: url, options: [], error: &failure) { result = Result { try body($0) } }
+            coordinator.coordinate(readingItemAt: url, options: [], error: &failure) { target in result = Result { try body(target) } }
         }
         if let failure { throw failure }
         return try result!.get()

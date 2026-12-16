@@ -30,7 +30,10 @@ final class BackupTests: XCTestCase {
         model.vault = vault
         LocalSeal.vault = vault
         model.files = LibraryFiles(folder: root.appendingPathComponent("assets"), vault: vault)
-        model.store = try SQLiteStore(url: root.appendingPathComponent("notes.sqlite"), sealer: VaultSealer(vault: vault))
+        // A new library goes into the vault the way the app does it: converted, then opened sealed.
+        let database = root.appendingPathComponent("notes.sqlite")
+        try SQLiteStore.convert(url: database, from: nil, to: VaultSealer(vault: vault))
+        model.store = try SQLiteStore(url: database, sealer: VaultSealer(vault: vault))
         return model
     }
 

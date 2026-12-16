@@ -76,10 +76,13 @@ public struct ObjectPresentation: Codable, Equatable, Sendable {
     /// Clips an image or sticker to a closed shape (ellipse, diamond, triangle, rectangle).
     /// Absent in older documents, which decode as unclipped.
     public var imageMask: ShapeKind?
+    /// Objects with the same group move together (Agrupar / Desagrupar, as in Got It! for Windows).
+    /// Absent in older documents.
+    public var group: UUID?
     public init(wrap: TextWrapMode = .inherit, textPadding: Double = 8, rotationRadians: Double = 0,
-                imageCrop: LogicalRect? = nil, imageMask: ShapeKind? = nil) {
+                imageCrop: LogicalRect? = nil, imageMask: ShapeKind? = nil, group: UUID? = nil) {
         self.wrap = wrap; self.textPadding = textPadding; self.rotationRadians = rotationRadians
-        self.imageCrop = imageCrop; self.imageMask = imageMask
+        self.imageCrop = imageCrop; self.imageMask = imageMask; self.group = group
     }
 }
 

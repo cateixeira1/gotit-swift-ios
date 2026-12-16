@@ -45,7 +45,8 @@ extension AppModel {
         let ids = document.pages.map(\.id)
         let pages = try ids.map { try document.pageDocument($0) }
         let data = PagePreview.pdf(pages: pages, asset: image, drawingData: assetData,
-                                   pageIndex: { ids.firstIndex(of: $0) }, pageCount: max(1, ids.count))
+                                   pageIndex: { ids.firstIndex(of: $0) }, pageCount: max(1, ids.count),
+                                   note: { [noteMetadata] in noteMetadata[$0] })
         let name = document.title.trimmingCharacters(in: .whitespacesAndNewlines)
             .components(separatedBy: CharacterSet(charactersIn: "/\\:?%*|\"<>")).joined(separator: "-")
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("PDF-\(UUID().uuidString)", isDirectory: true)

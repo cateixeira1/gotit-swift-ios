@@ -1639,13 +1639,17 @@ struct AppScreen: View {
                             }
                             if document.canvas.solveEquations { Button("Resolver equação digitada") { showEquation = true } }
                             Divider()
+                            Button("Duplicar \(ItemWords(document).the)", systemImage: "plus.square.on.square") {
+                                Task { await model.duplicate(document) }
+                            }.accessibilityIdentifier("duplicateDocument")
+                            // PDF for notes and Teias alike (a Teia's cards show their notes).
+                            Button("Exportar como PDF", systemImage: "doc.richtext") {
+                                do { sharing = ShareFile(url: try model.exportPDF(of: document)) }
+                                catch { model.error = "Não foi possível criar o PDF: \(error.localizedDescription)" }
+                            }.accessibilityIdentifier("exportPDF")
+                            Button("Exportar como PDF com senha…", systemImage: "lock.doc") { askPDFPassword = true }
+                                .accessibilityIdentifier("exportProtectedPDF")
                             if document.kind == .note {
-                                Button("Exportar como PDF", systemImage: "doc.richtext") {
-                                    do { sharing = ShareFile(url: try model.exportPDF(of: document)) }
-                                    catch { model.error = "Não foi possível criar o PDF: \(error.localizedDescription)" }
-                                }.accessibilityIdentifier("exportPDF")
-                                Button("Exportar como PDF com senha…", systemImage: "lock.doc") { askPDFPassword = true }
-                                    .accessibilityIdentifier("exportProtectedPDF")
                                 if model.isLinkedToWord(document.id) {
                                     Button("Salvar no arquivo do Word", systemImage: "square.and.arrow.down") {
                                         if let question = model.wordSaveQuestion(for: document) { wordQuestion = question }
@@ -1656,15 +1660,15 @@ struct AppScreen: View {
                                     do { sharing = ShareFile(url: try model.exportWord(of: document)) }
                                     catch { model.error = "Não foi possível criar o documento do Word: \(error.localizedDescription)" }
                                 }.accessibilityIdentifier("exportWord")
-                                // Opens in Prumo through "Abrir em…" (Prumo PDF is there when installed).
-                                Button("Exportar para o Prumo PDF", systemImage: "arrow.up.forward.app") {
-                                    do { PrumoPDF.open(try model.exportPDF(of: document)) }
-                                    catch { model.error = "Não foi possível criar o PDF: \(error.localizedDescription)" }
-                                }.accessibilityIdentifier("exportPrumo")
-                                Button("Imprimir", systemImage: "printer") {
-                                    do { PrumoPDF.print(try model.exportPDF(of: document), title: document.title) }
-                                    catch { model.error = "Não foi possível criar o PDF: \(error.localizedDescription)" }
-                                }
+                            }
+                            // Opens in Prumo through "Abrir em…" (Prumo PDF is there when installed).
+                            Button("Exportar para o Prumo PDF", systemImage: "arrow.up.forward.app") {
+                                do { PrumoPDF.open(try model.exportPDF(of: document)) }
+                                catch { model.error = "Não foi possível criar o PDF: \(error.localizedDescription)" }
+                            }.accessibilityIdentifier("exportPrumo")
+                            Button("Imprimir", systemImage: "printer") {
+                                do { PrumoPDF.print(try model.exportPDF(of: document), title: document.title) }
+                                catch { model.error = "Não foi possível criar o PDF: \(error.localizedDescription)" }
                             }
                             Button("Exportar traços \(ItemWords(document).ofThis)", systemImage: "scribble") {
                                 do { sharing = ShareFile(url: try model.exportInk(of: document)) }

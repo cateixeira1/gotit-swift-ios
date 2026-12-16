@@ -278,6 +278,21 @@ struct WindowsNoteTests {
         #expect(under?["asset"] as? String == String(repeating: "6f", count: 32))
     }
 
+    @Test func groupsComeAndGoBack() throws {
+        var doc = try windowsNote()
+        var blocks = try #require(doc["blocks"] as? [WindowsNote.JSON])
+        let group = "9a1b2c3d-0000-4000-8000-00000000abcd"
+        blocks[0]["group"] = group; blocks[1]["group"] = group
+        let ids = [blocks[0]["id"] as? String, blocks[1]["id"] as? String].compactMap { $0 }
+        doc["blocks"] = blocks
+        let imported = try WindowsNote.importing(doc)
+        #expect(!imported.losses.contains(.groups))
+        let members = imported.document.blocks.filter { ids.contains(WindowsNote.id($0.id)) }
+        #expect(members.count == 2 && Set(members.map { $0.presentation?.group }).count == 1 && members[0].presentation?.group != nil)
+        let back = (WindowsNote.exporting(imported.document)["blocks"] as? [WindowsNote.JSON] ?? []).filter { ids.contains($0["id"] as? String ?? "") }
+        #expect(back.count == 2 && back.allSatisfy { $0["group"] as? String == group })
+    }
+
     @Test func canonicalCheckIgnoresNumberFormatting() {
         let a: WindowsNote.JSON = ["x": 72.0, "b": true, "s": "á\"", "l": [1, 2.5]]
         let b: WindowsNote.JSON = ["l": [1.0, 2.5000001], "s": "á\"", "b": true, "x": 72]

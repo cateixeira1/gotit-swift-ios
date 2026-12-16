@@ -24,21 +24,22 @@ public enum PagePreview {
     /// The note's pages as a PDF at their real size (A4: 595 × 842 points): text stays text where
     /// UIKit draws it as such, drawings and pictures as they are on the page.
     public static func pdf(pages: [CanvasDocument], asset: (String) -> UIImage?, drawingData: (String) -> Data?,
-                           pageIndex: (UUID) -> Int? = { _ in nil }, pageCount: Int? = nil) -> Data {
+                           pageIndex: (UUID) -> Int? = { _ in nil }, pageCount: Int? = nil,
+                           note: (UUID) -> NoteCardPresentation? = { _ in nil }) -> Data {
         let first = pages.first?.canvas.size ?? .a4
         let renderer = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: first.width, height: first.height))
         return renderer.pdfData { context in
             for page in pages {
                 let size = page.canvas.size
                 context.beginPage(withBounds: CGRect(x: 0, y: 0, width: size.width, height: size.height), pageInfo: [:])
-                draw(document: page, in: context.cgContext, scale: 1, asset: asset, drawingData: drawingData, pageIndex: pageIndex, pageCount: pageCount)
+                draw(document: page, in: context.cgContext, scale: 1, asset: asset, drawingData: drawingData, pageIndex: pageIndex, pageCount: pageCount, note: note)
             }
         }
     }
 
     /// Draws one page (a page projection) in page points.
     static func draw(document: CanvasDocument, in cgContext: CGContext, scale: CGFloat, asset: (String) -> UIImage?, drawingData: (String) -> Data?,
-                     pageIndex: (UUID) -> Int?, pageCount: Int?) {
+                     pageIndex: (UUID) -> Int?, pageCount: Int?, note: (UUID) -> NoteCardPresentation? = { _ in nil }) {
         let size = document.canvas.size
         let frames = (try? CanvasLayoutEngine.frames(in: document)) ?? [:]
         let context = (cgContext: cgContext, unused: 0)
@@ -80,6 +81,8 @@ public enum PagePreview {
                 } else {
                     let view = CanvasObjectView(frame: CGRect(origin: .zero, size: rect.size))
                     view.block = block; view.asset = block.content.assetHash.flatMap(asset)
+                    // A Teia's card shows the note's name, date and first page (exported Teias too).
+                    if case .noteReference(let reference) = block.content { view.note = note(reference.documentID) }
                     switch block.content {
                     case .sticker: context.cgContext.setShadow(offset: CGSize(width: 0, height: 4), blur: 5, color: UIColor.black.withAlphaComponent(0.24).cgColor)
                     case .shape(let shape) where shape.kind == .stickyNote || shape.kind == .calendar:

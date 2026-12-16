@@ -339,7 +339,6 @@ private struct ImportConverter {
         // Objects.
         let blocks = (doc.list("blocks") ?? []).compactMap { $0 as? WindowsNote.JSON }
         for b in blocks.sorted(by: { ($0.num("z") ?? 0) < ($1.num("z") ?? 0) }) {
-            if b.str("group") != nil { losses.insert(.groups) }
             note.blocks += block(b, page: b.str("pageID").map { uuid($0) }.flatMap { id in pages.contains { $0.id == id } ? id : nil } ?? firstPage)
         }
         // Connectors.
@@ -481,6 +480,7 @@ private struct ImportConverter {
         let rotation = (b.num("rotation") ?? 0) * .pi / 180
         let z = Int(b.num("z") ?? 0)
         var presentation = ObjectPresentation(rotationRadians: rotation)
+        if let group = b.str("group"), !group.isEmpty { presentation.group = uuid(group) }
         if b.bool("wrap") == false { presentation.wrap = .none }
         let id = uuid(b.str("id"))
         func make(_ content: BlockContent, style: BlockStyle = .init(), frame: LogicalRect = frame) -> CanvasBlock {
@@ -830,6 +830,7 @@ private struct ExportConverter {
             "rotation": round2(p.rotationRadians * 180 / .pi), "z": block.layout.zIndex,
         ]
         if p.wrap == .none { out["wrap"] = false }
+        if let group = p.group { out["group"] = id(group) }
         let label = children.sorted { $0.order < $1.order }.first { $0.isText }
         func media(_ kind: String, _ ref: AssetReference) {
             out["kind"] = kind; out["asset"] = ref.hash

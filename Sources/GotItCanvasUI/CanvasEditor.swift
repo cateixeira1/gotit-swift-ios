@@ -207,6 +207,11 @@ public final class CanvasViewController: UIViewController, UIScrollViewDelegate,
     private var connectingFrom: UUID?
     private var movingID: UUID?
     private var moveOrigin = CGPoint.zero
+    /// Where the other objects of the dragged object's group started (they move with it).
+    private var groupOrigins: [UUID: CGPoint] = [:]
+    /// Objects being chosen for a new group ("Agrupar com…"); nil when not grouping.
+    private var grouping: [UUID]?
+    private var groupBanner: UIView?
     var typingGroup: String?
     private var typingBlock: UUID?
     private var typingCaret: Int?
@@ -1615,6 +1620,8 @@ public final class CanvasViewController: UIViewController, UIScrollViewDelegate,
         if gesture.state == .began {
             movingID = id; moveOrigin = object.center; configuration.session?.objectDragBegan?(self); lift(id)
             alignmentSnap = .none; alignmentFeedback.prepare()
+            groupOrigins = [:]
+            for mate in groupMates(of: block) { if let view = blockViews[mate.id] { groupOrigins[mate.id] = view.center } }
         }
         var delta = gesture.translation(in: surface)
         if gesture.state == .changed || gesture.state == .ended {
@@ -1630,6 +1637,7 @@ public final class CanvasViewController: UIViewController, UIScrollViewDelegate,
         }
         if gesture.state == .changed {
             object.center = CGPoint(x: moveOrigin.x + delta.x, y: moveOrigin.y + delta.y)
+            for (mate, origin) in groupOrigins { blockViews[mate]?.center = CGPoint(x: origin.x + delta.x, y: origin.y + delta.y) }
             showBandGuides(for: object.frame)
             showAlignment(alignmentSnap.lines)
         }
@@ -1654,8 +1662,145 @@ public final class CanvasViewController: UIViewController, UIScrollViewDelegate,
             block.layout.frame.x += delta.x; block.layout.frame.y += delta.y
             // What was moved stays where the user put it: above what it was dragged over.
             if block.parentID == nil { block.layout.zIndex = frontIndex(for: block) }
-            configuration.onCommands([.replaceBlock(block)]); movingID = nil
-        } else if gesture.state == .cancelled { movingID = nil; render() }
+            // The rest of its group moves the same distance (one undo step).
+            var commands: [DocumentCommand] = [.replaceBlock(block)]
+            for var mate in groupMates(of: block) where mate.layout.mode == .absolute {
+                mate.layout.frame.x += delta.x; mate.layout.frame.y += delta.y
+                commands.append(.replaceBlock(mate))
+            }
+            groupOrigins = [:]
+            configuration.onCommands(commands); movingID = nil
+        } else if gesture.state == .cancelled { movingID = nil; groupOrigins = [:]; render() }
+    }
+
+    /// The other objects of the block's group, on the same page.
+    private func groupMates(of block: CanvasBlock) -> [CanvasBlock] {
+        guard block.parentID == nil, let group = block.presentation?.group else { return [] }
+        let document = configuration.document
+        let page = document.pageID(for: block.id)
+        return document.blocks.filter { $0.id != block.id && $0.parentID == nil && $0.presentation?.group == group && document.pageID(for: $0.id) == page }
+    }
+
+    // MARK: Groups
+
+    /// "Agrupar com…": taps choose the other objects; the banner groups them or gives up.
+    private func startGrouping(_ block: CanvasBlock) {
+        var chosen = [block.id]
+        if let group = block.presentation?.group {
+            chosen += configuration.document.blocks.filter { $0.id != block.id && $0.parentID == nil && $0.presentation?.group == group }.map(\.id)
+        }
+        grouping = chosen
+        selectedObjectID = nil
+        render()
+        showGroupBanner()
+    }
+
+    private func toggleGroupMember(_ id: UUID) {
+        guard var chosen = grouping, let block = configuration.document.blocks.first(where: { $0.id == id }), block.parentID == nil, block.textFlowID == nil else { return }
+        if let index = chosen.firstIndex(of: id) { chosen.remove(at: index) } else { chosen.append(id) }
+        grouping = chosen
+        UISelectionFeedbackGenerator().selectionChanged()
+        showGroupBanner()
+    }
+
+    private func showGroupBanner() {
+        groupBanner?.removeFromSuperview()
+        for (id, view) in blockViews {
+            view.layer.borderWidth = grouping?.contains(id) == true ? 2 : 0
+            view.layer.borderColor = view.tintColor.cgColor
+        }
+        guard let chosen = grouping else { groupBanner = nil; return }
+        let label = UILabel()
+        label.text = chosen.count < 2 ? "Toque nos objetos que vão para o grupo" : "\(chosen.count) objetos escolhidos"
+        label.font = .preferredFont(forTextStyle: .subheadline); label.numberOfLines = 2
+        var done = UIButton.Configuration.filled(); done.title = "Agrupar"
+        let group = UIButton(configuration: done, primaryAction: UIAction { [weak self] _ in self?.finishGrouping() })
+        group.isEnabled = chosen.count >= 2
+        group.accessibilityIdentifier = "groupDone"
+        let cancel = UIButton(configuration: .plain(), primaryAction: UIAction(title: "Cancelar") { [weak self] _ in self?.endGrouping() })
+        let stack = UIStackView(arrangedSubviews: [label, cancel, group])
+        stack.spacing = 8; stack.alignment = .center
+        stack.isLayoutMarginsRelativeArrangement = true
+        stack.directionalLayoutMargins = .init(top: 8, leading: 14, bottom: 8, trailing: 8)
+        stack.backgroundColor = .secondarySystemBackground
+        stack.layer.cornerRadius = 14
+        stack.layer.shadowOpacity = 0.15; stack.layer.shadowRadius = 6; stack.layer.shadowOffset = CGSize(width: 0, height: 2)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8),
+            stack.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            stack.widthAnchor.constraint(lessThanOrEqualTo: view.widthAnchor, constant: -24),
+        ])
+        groupBanner = stack
+    }
+
+    private func finishGrouping() {
+        guard let chosen = grouping, chosen.count >= 2 else { endGrouping(); return }
+        let group = UUID()
+        let document = configuration.document
+        var commands: [DocumentCommand] = chosen.compactMap { id in
+            guard var block = document.blocks.first(where: { $0.id == id }) else { return nil }
+            var p = block.effectivePresentation; p.group = group; block.presentation = p
+            return .replaceBlock(block)
+        }
+        // Objects taken from other groups leave them; an object left alone in one is on its own again.
+        let left = Set(chosen.compactMap { id in document.blocks.first { $0.id == id }?.presentation?.group })
+        for old in left {
+            let rest = document.blocks.filter { $0.presentation?.group == old && !chosen.contains($0.id) }
+            if rest.count == 1, var alone = rest.first {
+                var p = alone.effectivePresentation; p.group = nil; alone.presentation = p
+                commands.append(.replaceBlock(alone))
+            }
+        }
+        endGrouping()
+        configuration.onCommands(commands)
+    }
+
+    private func endGrouping() {
+        grouping = nil
+        showGroupBanner()
+    }
+
+    /// "Desagrupar": every object of the group is on its own again.
+    private func ungroup(_ block: CanvasBlock) {
+        guard let group = block.presentation?.group else { return }
+        let commands: [DocumentCommand] = configuration.document.blocks.filter { $0.presentation?.group == group }.map { member in
+            var changed = member; var p = member.effectivePresentation; p.group = nil; changed.presentation = p
+            return .replaceBlock(changed)
+        }
+        configuration.onCommands(commands)
+    }
+
+    // MARK: Angle
+
+    /// "Inclinação…": exact degrees. Objects turn around their middle (0° = straight, clockwise);
+    /// lines and arrows take that slope (0° lying down, 90° standing, 45° rising to the right), as on Windows.
+    private func askAngle(_ block: CanvasBlock) {
+        let line = Self.lineAngle(block)
+        let now = line ?? Self.degrees(block.effectivePresentation.rotationRadians)
+        let alert = UIAlertController(title: "Inclinação",
+                                      message: line != nil ? "Graus: 0° = deitada, 90° = em pé, 45° = subindo para a direita." : "Graus: 0° = reto; gira no sentido do relógio.",
+                                      preferredStyle: .alert)
+        alert.addTextField { $0.text = String(format: "%g", (now * 10).rounded() / 10); $0.keyboardType = .numbersAndPunctuation; $0.accessibilityIdentifier = "angleField" }
+        alert.addAction(UIAlertAction(title: "Cancelar", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Aplicar", style: .default) { [weak self, weak alert] _ in
+            let text = (alert?.textFields?.first?.text ?? "").replacingOccurrences(of: ",", with: ".").replacingOccurrences(of: "°", with: "")
+            guard let self, let value = Double(text.trimmingCharacters(in: .whitespaces)), value.isFinite, abs(value) <= 3600 else { return }
+            if let changed = CanvasTransforms.settingAngle(of: block, degrees: value) { self.configuration.onCommands([.replaceBlock(changed)]) }
+        })
+        present(alert, animated: true)
+    }
+
+    static func degrees(_ radians: Double) -> Double {
+        let d = (radians * 180 / .pi).truncatingRemainder(dividingBy: 360)
+        return d < 0 ? d + 360 : d
+    }
+
+    /// A line's or arrow's slope in degrees (0..<180), nil for other objects.
+    static func lineAngle(_ block: CanvasBlock) -> Double? {
+        guard case .shape(let shape) = block.content, shape.kind == .line || shape.kind == .arrow else { return nil }
+        return CanvasTransforms.lineSlope(of: block)
     }
 
     @objc private func selectObject(_ gesture: UITapGestureRecognizer) {
@@ -1665,6 +1810,7 @@ public final class CanvasViewController: UIViewController, UIScrollViewDelegate,
 
     func handleObjectTap(_ object: CanvasObjectView, at point: CGPoint) {
         guard let id = object.id else { return }
+        if grouping != nil { toggleGroupMember(id); return }
         // A transcription card folds with a tap on its header and opens with a tap on the square.
         if connectingFrom == nil, let block = object.block, case .shape(let shape) = block.content, shape.kind == .transcript,
            shape.folded != nil || point.y <= CGFloat(Stickers.transcriptHeader) {
@@ -2277,8 +2423,15 @@ public final class CanvasViewController: UIViewController, UIScrollViewDelegate,
                          handler: update { [weak self] in $0.layout.zIndex = self?.backIndex(for: $0) ?? $0.layout.zIndex }),
             ]),
             UIAction(title: "Conectar a outro bloco") { [weak self] _ in self?.connectingFrom = id },
+            UIMenu(title: "", options: .displayInline, children: block.parentID != nil || block.textFlowID != nil ? [] : [
+                UIAction(title: "Agrupar com…", image: UIImage(systemName: "square.on.square.dashed")) { [weak self] _ in self?.startGrouping(block) },
+            ] + (block.presentation?.group == nil ? [] : [
+                UIAction(title: "Desagrupar", image: UIImage(systemName: "square.on.square")) { [weak self] _ in self?.ungroup(block) },
+            ])),
             UIAction(title: "Redimensionar") { [weak self] _ in self?.resize(block) },
             UIAction(title: "Girar 90°", handler: update { var p = $0.effectivePresentation; p.rotationRadians += .pi / 2; $0.presentation = p }),
+            UIAction(title: "Inclinação (\(Int((Self.lineAngle(block) ?? Self.degrees(block.effectivePresentation.rotationRadians)).rounded()) % 360)°)…",
+                     image: UIImage(systemName: "angle")) { [weak self] _ in self?.askAngle(block) },
             UIMenu(title: "Contorno do texto", children: TextWrapMode.allMenuCases.map { mode in
                 UIAction(title: mode.title, handler: update { var p = $0.effectivePresentation; p.wrap = mode; $0.presentation = p })
             })

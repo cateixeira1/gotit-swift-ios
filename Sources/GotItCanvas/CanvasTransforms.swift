@@ -92,3 +92,63 @@ public extension CanvasTransforms {
         }
     }
 }
+
+public extension CanvasTransforms {
+    // MARK: Angle ("Inclinação…", as in Got It! for Windows)
+
+    /// A line's or arrow's two ends in page points, as drawn (its rotation included).
+    static func lineEnds(of block: CanvasBlock) -> (CanvasPoint, CanvasPoint)? {
+        guard case .shape(let shape) = block.content, shape.kind == .line || shape.kind == .arrow else { return nil }
+        let f = block.layout.frame
+        let points = shape.originalStroke?.points ?? []
+        let first = points.first ?? CanvasPoint(x: 0, y: 0), last = points.last ?? CanvasPoint(x: f.width, y: f.height)
+        let sx = f.width / max(1, points.map(\.x).max() ?? f.width), sy = f.height / max(1, points.map(\.y).max() ?? f.height)
+        let r = block.effectivePresentation.rotationRadians
+        let cx = f.x + f.width / 2, cy = f.y + f.height / 2
+        func place(_ p: CanvasPoint) -> CanvasPoint {
+            let x = f.x + p.x * sx - cx, y = f.y + p.y * sy - cy
+            return CanvasPoint(x: cx + x * cos(r) - y * sin(r), y: cy + x * sin(r) + y * cos(r))
+        }
+        return (place(first), place(last))
+    }
+
+    /// Slope in degrees, 0..<180: 0° lying down, 90° standing, 45° rising to the right.
+    public static func lineSlope(of block: CanvasBlock) -> Double? {
+        guard let (a, b) = lineEnds(of: block) else { return nil }
+        var degrees = atan2(-(b.y - a.y), b.x - a.x) * 180 / .pi
+        degrees = degrees.truncatingRemainder(dividingBy: 180)
+        if degrees < 0 { degrees += 180 }
+        return degrees >= 179.95 ? 0 : degrees
+    }
+
+    /// The block at an exact angle: objects turn around their middle (clockwise, without changing
+    /// size); lines and arrows get that slope, keeping their middle, length and direction.
+    public static func settingAngle(of block: CanvasBlock, degrees: Double) -> CanvasBlock? {
+        guard degrees.isFinite else { return nil }
+        var changed = block
+        var p = block.effectivePresentation
+        guard let (a, b) = lineEnds(of: block), case .shape(var shape) = block.content else {
+            var d = degrees.truncatingRemainder(dividingBy: 360)
+            if d < 0 { d += 360 }
+            p.rotationRadians = d * .pi / 180
+            changed.presentation = p
+            return changed
+        }
+        var theta = degrees.truncatingRemainder(dividingBy: 180)
+        if theta < 0 { theta += 180 }
+        let length = max(1, hypot(b.x - a.x, b.y - a.y))
+        var dx = cos(theta * .pi / 180), dy = -sin(theta * .pi / 180)
+        if dx * (b.x - a.x) + dy * (b.y - a.y) < 0 { dx = -dx; dy = -dy }      // the arrow keeps pointing the same way
+        let cx = (a.x + b.x) / 2, cy = (a.y + b.y) / 2
+        let start = CanvasPoint(x: cx - dx * length / 2, y: cy - dy * length / 2), end = CanvasPoint(x: cx + dx * length / 2, y: cy + dy * length / 2)
+        let minX = min(start.x, end.x), minY = min(start.y, end.y)
+        changed.layout.frame = LogicalRect(x: minX, y: minY, width: max(1, abs(end.x - start.x)), height: max(1, abs(end.y - start.y)))
+        var stroke = shape.originalStroke ?? InkStroke(points: [], color: shape.stroke, width: shape.lineWidth)
+        stroke.points = [CanvasPoint(x: start.x - minX, y: start.y - minY), CanvasPoint(x: end.x - minX, y: end.y - minY)]
+        shape.originalStroke = stroke
+        changed.content = .shape(shape)
+        p.rotationRadians = 0
+        changed.presentation = p
+        return changed
+    }
+}

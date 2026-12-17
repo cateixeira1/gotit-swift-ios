@@ -117,12 +117,18 @@ private func sha(_ d: Data) -> String { SHA256.hash(data: d).map { String(format
     // One side only: copied to the other.
     #expect(ColorEnvelope.syncIdentity(local: (s(a.data), early), cloud: nil, open: open, seal: seal).cloud == (s(a.data)))
     #expect(ColorEnvelope.syncIdentity(local: nil, cloud: (s(a.data), early), open: open, seal: seal).local == (s(a.data)))
-    // The same keys: the copy written last.
-    var disconnected = a; disconnected.remove(card)
+    // The same keys: a disconnection here reaches the cloud ...
+    var disconnected = a; disconnected.remove(card, at: 50)
     let newer = ColorEnvelope.syncIdentity(local: (s(disconnected.data), late), cloud: (s(a.data), early), open: open, seal: seal)
     #expect(newer.cloud == (s(disconnected.data)) && newer.local == nil)
+    // ... and an older copy put back in the cloud, even written later, does not undo it (A-6).
     let older = ColorEnvelope.syncIdentity(local: (s(disconnected.data), early), cloud: (s(a.data), late), open: open, seal: seal)
-    #expect(older.local == (s(a.data)) && older.cloud == nil)
+    #expect(older.local == nil && older.cloud == (s(disconnected.data)))
+    // Connecting again on purpose wins over the disconnection.
+    var again = disconnected; try again.add(card, at: 5)
+    #expect(again.partner(app: "prumo")?.paired == 51 && again.removed.isEmpty)
+    let back = ColorEnvelope.syncIdentity(local: (s(again.data), early), cloud: (s(disconnected.data), late), open: open, seal: seal)
+    #expect(try ColorEnvelope.Identity(data: open(try #require(back.cloud))).partner(app: "prumo") != nil)
     // Different keys: the cloud's, with the partners of both.
     var b = ColorEnvelope.Identity.new()
     try b.add(try ColorEnvelope.Identity.new().card(app: "prumo", vaultID: "ffeeddccbbaa99887766554433221100"), at: 20)
@@ -132,4 +138,29 @@ private func sha(_ d: Data) -> String { SHA256.hash(data: d).map { String(format
     #expect(merged.kxPrivate == a.kxPrivate && merged.partners.count == 2)
     // Nothing to do when they are the same.
     #expect(ColorEnvelope.syncIdentity(local: (s(a.data), late), cloud: (s(a.data), early), open: open, seal: seal) == (nil, nil))
+}
+
+@Test func disconnectionsAreKeptAndChecked() throws {
+    let card = try ColorEnvelope.Identity.new().card(app: "prumo", vaultID: "00112233445566778899aabbccddeeff")
+    var a = ColorEnvelope.Identity.new()
+    try a.add(card, at: 2_000_000_000)                    // paired with the clock ahead
+    let before = a
+    #expect(!String(decoding: a.data, as: UTF8.self).contains("removed"))   // same bytes as before A-6
+    a.remove(card, at: 10)
+    #expect(a.removed.first?.at == 2_000_000_001)
+    let back = try ColorEnvelope.Identity(data: a.data)
+    #expect(back.removed == a.removed && back.partners.isEmpty)
+    #expect(ColorEnvelope.Identity.merge(keys: before, other: a).partners.isEmpty)
+    #expect(ColorEnvelope.Identity.merge(keys: a, other: before).partners.isEmpty)
+    var json = try #require(try JSONSerialization.jsonObject(with: a.data) as? [String: Any])
+    json["removed"] = [["vault_id": "../x", "app": "prumo", "at": 1]]
+    #expect(throws: ColorEnvelope.Failure.self) { try ColorEnvelope.Identity(data: try JSONSerialization.data(withJSONObject: json)) }
+}
+
+@Test func windowsIdentityWithDisconnectionsReads() throws {
+    // Written by Got It! for Windows 0.6.5 (envelope.Identity.to_bytes), keys are zeros.
+    let raw = #"{"format":"troca-color","kx":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","partners":[],"removed":[{"app":"prumo","at":1797000000,"vault_id":"00112233445566778899aabbccddeeff"}],"sig":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","version":1}"#
+    let identity = try ColorEnvelope.Identity(data: Data(raw.utf8))
+    #expect(identity.removed == [ColorEnvelope.Removal(vaultID: "00112233445566778899aabbccddeeff", app: "prumo", at: 1797000000)])
+    #expect(String(decoding: identity.data, as: UTF8.self) == raw)
 }

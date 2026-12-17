@@ -154,14 +154,25 @@ public enum ColorEnvelope {
         public let paired: Int
     }
 
+    /// A disconnection kept in the identity (security review A-6, 17/12/2026): an older copy of the identity (put
+    /// back in the cloud folder, say) cannot bring back a partner that was disconnected, because when two copies are
+    /// merged the newer of pairing and disconnection wins.
+    public struct Removal: Equatable, Sendable {
+        public let vaultID: String
+        public let app: String
+        public let at: Int
+    }
+    public static let maxRemoved = 256
+
     /// This vault's exchange keys and its partners. Kept sealed by the vault (troca.gotit).
     public struct Identity: Sendable {
         public let kxPrivate: Data
         public let sigPrivate: Data
         public var partners: [Partner] = []
+        public var removed: [Removal] = []
 
-        public init(kxPrivate: Data, sigPrivate: Data, partners: [Partner] = []) {
-            self.kxPrivate = kxPrivate; self.sigPrivate = sigPrivate; self.partners = partners
+        public init(kxPrivate: Data, sigPrivate: Data, partners: [Partner] = [], removed: [Removal] = []) {
+            self.kxPrivate = kxPrivate; self.sigPrivate = sigPrivate; self.partners = partners; self.removed = removed
         }
 
         public static func new() -> Identity {
@@ -179,36 +190,62 @@ public enum ColorEnvelope {
             partners.filter { $0.card.app == app }.max { $0.paired < $1.paired }
         }
 
-        /// A partner's card (the same vault and app replaces the one before).
+        /// A partner's card (the same vault and app replaces the one before). Connecting again beats an earlier
+        /// disconnection, even with the clock behind.
         public mutating func add(_ card: Card, at time: Int = Int(Date().timeIntervalSince1970)) throws {
+            let gone = removed.first { $0.vaultID == card.vaultID && $0.app == card.app }
             partners.removeAll { $0.card.vaultID == card.vaultID && $0.card.app == card.app }
             guard partners.count < maxPartners else { throw Failure.other("Há cofres conectados demais. Desconecte algum antes.") }
-            partners.append(Partner(card: card, paired: time))
+            partners.append(Partner(card: card, paired: max(time, (gone?.at ?? -1) + 1)))
+            removed.removeAll { $0.vaultID == card.vaultID && $0.app == card.app }
         }
 
-        public mutating func remove(_ card: Card) {
-            partners.removeAll { $0.card.vaultID == card.vaultID && $0.card.app == card.app }
+        /// Disconnects and keeps the disconnection (dated after the pairing), so that it wins when merging.
+        public mutating func remove(_ card: Card, at time: Int = Int(Date().timeIntervalSince1970)) {
+            let key = { (v: String, a: String) in v == card.vaultID && a == card.app }
+            let paired = partners.filter { key($0.card.vaultID, $0.card.app) }.map { $0.paired + 1 }
+            let before = removed.filter { key($0.vaultID, $0.app) }.map(\.at)
+            partners.removeAll { key($0.card.vaultID, $0.card.app) }
+            removed.removeAll { key($0.vaultID, $0.app) }
+            removed.append(Removal(vaultID: card.vaultID, app: card.app, at: ([time] + paired + before).max()!))
+            removed = Array(removed.suffix(maxRemoved))
         }
 
-        /// The cloud's keys; the partners of both (the same vault and app: the one paired last).
-        public static func merged(cloud: Identity, local: Identity?) -> Identity {
-            var merged = cloud
-            for p in local?.partners ?? [] {
-                if let i = merged.partners.firstIndex(where: { $0.card.vaultID == p.card.vaultID && $0.card.app == p.card.app }) {
-                    if p.paired > merged.partners[i].paired { merged.partners[i] = p }
-                } else {
-                    merged.partners.append(p)
+        /// Two copies of one vault's identity: the keys of `keys`; for each vault and app, the latest pairing and
+        /// the latest disconnection; a partner goes when its disconnection is as new as its pairing or newer.
+        /// The same rule as Got It! for Windows 0.6.5 (envelope.Identity.merge).
+        public static func merge(keys: Identity, other: Identity?) -> Identity {
+            struct Key: Hashable { let vault: String; let app: String }
+            var partners: [Key: Partner] = [:], gone: [Key: Removal] = [:]
+            for identity in [keys] + (other.map { [$0] } ?? []) {
+                for p in identity.partners {
+                    let k = Key(vault: p.card.vaultID, app: p.card.app)
+                    if let had = partners[k], had.paired >= p.paired { continue }
+                    partners[k] = p
+                }
+                for r in identity.removed {
+                    let k = Key(vault: r.vaultID, app: r.app)
+                    if let had = gone[k], had.at >= r.at { continue }
+                    gone[k] = r
                 }
             }
-            merged.partners.sort { ($0.paired, $0.card.vaultID, $0.card.app) < ($1.paired, $1.card.vaultID, $1.card.app) }
-            merged.partners = Array(merged.partners.suffix(maxPartners))
-            return merged
+            let kept = partners.filter { k, p in gone[k].map { p.paired > $0.at } ?? true }.values
+                .sorted { ($0.paired, $0.card.vaultID, $0.card.app) < ($1.paired, $1.card.vaultID, $1.card.app) }
+            let removals = gone.values.sorted { ($0.at, $0.vaultID, $0.app) < ($1.at, $1.vaultID, $1.app) }
+            return Identity(kxPrivate: keys.kxPrivate, sigPrivate: keys.sigPrivate, partners: Array(kept.suffix(maxPartners)),
+                            removed: Array(removals.suffix(maxRemoved)))
         }
+
+        /// The cloud's keys; partners and disconnections of both.
+        public static func merged(cloud: Identity, local: Identity?) -> Identity { merge(keys: cloud, other: local) }
 
         public var data: Data {
             let list: [[String: Any]] = partners.map { var j = $0.card.json; j["paired"] = $0.paired; return j }
-            return (try? canonical(["format": "troca-color", "version": 1, "kx": kxPrivate.base64EncodedString(),
-                                    "sig": sigPrivate.base64EncodedString(), "partners": list])) ?? Data()
+            var d: [String: Any] = ["format": "troca-color", "version": 1, "kx": kxPrivate.base64EncodedString(),
+                                    "sig": sigPrivate.base64EncodedString(), "partners": list]
+            // Only when there is one: older identities keep the same bytes, as on Windows.
+            if !removed.isEmpty { d["removed"] = removed.map { ["vault_id": $0.vaultID, "app": $0.app, "at": $0.at] as [String: Any] } }
+            return (try? canonical(d)) ?? Data()
         }
 
         public init(data: Data) throws {
@@ -221,7 +258,16 @@ public enum ColorEnvelope {
                 guard let card = try? Card(json: entry) else { throw broken }
                 partners.append(Partner(card: card, paired: (entry["paired"] as? NSNumber)?.intValue ?? 0))
             }
-            self.init(kxPrivate: kx, sigPrivate: sig, partners: Array(partners.prefix(maxPartners)))
+            var removed: [Removal] = []
+            for entry in d["removed"] as? [[String: Any]] ?? [] {
+                guard let vault = entry["vault_id"] as? String, vault.count == 32, vault == vault.lowercased(),
+                      (try? vaultBytes(vault)) != nil, let app = entry["app"] as? String, apps[app] != nil,
+                      let number = entry["at"] as? NSNumber else { throw broken }
+                removed.append(Removal(vaultID: vault, app: app, at: number.intValue))
+            }
+            if d["removed"] != nil, !(d["removed"] is [[String: Any]]) { throw broken }
+            self.init(kxPrivate: kx, sigPrivate: sig, partners: Array(partners.prefix(maxPartners)),
+                      removed: Array(removed.suffix(maxRemoved)))
         }
     }
 
@@ -229,9 +275,10 @@ public enum ColorEnvelope {
 
     /// What to write so that this device and the cloud folder keep one exchange identity (troca.gotit, sealed by the
     /// vault), as Got It! for Windows 0.6.4 does (nuvem.Sync._sync_exchange): Prumo keeps one partner per vault, so two
-    /// identities in the same vault would knock each other out. Only one side: it is copied to the other. The same
-    /// keys: the copy written last wins (connecting and disconnecting here or there). Different keys: the cloud's keys
-    /// (every device converges to them), with the partners of both.
+    /// identities in the same vault would knock each other out. Only one side: it is copied to the other. Otherwise
+    /// the cloud's keys (every device converges to them) and the two copies merged (`Identity.merge`). Since the
+    /// security review of 16/12 (A-6, decided by Caio) the copy written last no longer wins: a disconnection stays in
+    /// the identity and beats the older pairing, so an old copy put back in the cloud does not reconnect anyone.
     public static func syncIdentity(local: (data: Data, date: Date)?, cloud: (data: Data, date: Date)?,
                                     open: (Data) throws -> Data, seal: (Data) throws -> Data) -> (local: Data?, cloud: Data?) {
         guard local?.data != cloud?.data else { return (nil, nil) }
@@ -239,9 +286,6 @@ public enum ColorEnvelope {
         guard let theirs = try? Identity(data: open(cloud.data)) else { return (nil, nil) }
         guard let local else { return (cloud.data, nil) }
         guard let mine = try? Identity(data: open(local.data)) else { return (nil, nil) }
-        if mine.kxPrivate == theirs.kxPrivate && mine.sigPrivate == theirs.sigPrivate {
-            return local.date > cloud.date ? (nil, local.data) : (cloud.data, nil)
-        }
         let merged = Identity.merged(cloud: theirs, local: mine)
         let cloudChanged = merged.data != theirs.data
         guard let sealed = cloudChanged ? try? seal(merged.data) : cloud.data else { return (nil, nil) }

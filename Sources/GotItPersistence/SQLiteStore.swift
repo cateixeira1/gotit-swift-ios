@@ -112,6 +112,7 @@ public actor SQLiteStore {
         case (_?, nil): try? db.close(); throw VaultedLibraryError.locked
         case (let stored?, let sealer?):
             guard stored == sealer.vaultID else { try? db.close(); throw VaultedLibraryError.otherVault }
+            do { try VaultedLibrary.keyAssets(db, sealer: sealer) } catch { try? db.close(); throw error }     // A-5, once
             try VaultedLibrary.useMemoryIndexes(db)
         }
         self.db = db
@@ -848,14 +849,15 @@ public actor SQLiteStore {
         let derivatives = try db.execute("SELECT asset_hash, role, metadata FROM asset_derivatives WHERE document_id = ? ORDER BY ordinal", [key])
         var byHash: [String: [AssetDerivative]] = [:]
         for row in derivatives {
-            guard case .text(let hash) = row[0], case .text(let role) = row[1] else { throw PersistenceError.corruptData("Invalid derivative owner") }
-            byHash[hash, default: []].append(try decode(row[2], RowSeal.derivative(document, hash, role)))
+            guard case .text(let stored) = row[0], case .text(let role) = row[1] else { throw PersistenceError.corruptData("Invalid derivative owner") }
+            byHash[stored, default: []].append(try decode(row[2], RowSeal.derivative(document, stored, role)))
         }
         let assets: [Asset] = try db.execute("SELECT hash, metadata FROM assets WHERE document_id = ? ORDER BY ordinal", [key]).map { row in
-            guard case .text(let hash) = row[0] else { throw PersistenceError.corruptData("Asset hash mismatch") }
-            var asset: Asset = try decode(row[1], RowSeal.asset(document, hash))
-            guard hash == asset.hash else { throw PersistenceError.corruptData("Asset hash mismatch") }
-            asset.derivatives = byHash.removeValue(forKey: asset.hash) ?? []
+            // `stored`: the SHA-256 outside the vault, a keyed hash of it inside (A-5).
+            guard case .text(let stored) = row[0] else { throw PersistenceError.corruptData("Asset hash mismatch") }
+            var asset: Asset = try decode(row[1], RowSeal.asset(document, stored))
+            guard try seal.key(asset.hash) == stored else { throw PersistenceError.corruptData("Asset hash mismatch") }
+            asset.derivatives = byHash.removeValue(forKey: stored) ?? []
             return asset
         }
         guard byHash.isEmpty else { throw PersistenceError.corruptData("Unexpected derivative row") }
@@ -882,19 +884,20 @@ public actor SQLiteStore {
                 try db.execute("DELETE FROM blocks WHERE document_id = ? AND id = ?", [key, .text(old.id.uuidString)])
             }
             for old in previous.assets where !assets.contains(old.hash) {
-                try db.execute("DELETE FROM assets WHERE document_id = ? AND hash = ?", [key, .text(old.hash)])
+                try db.execute("DELETE FROM assets WHERE document_id = ? AND hash = ?", [key, .text(try seal.key(old.hash))])
             }
         }
         for (ordinal, asset) in document.assets.enumerated() {
             if let old = oldAssets[asset.hash], old.0 == ordinal, old.1 == asset { continue }
-            try db.execute("DELETE FROM asset_derivatives WHERE document_id = ? AND asset_hash = ?", [key, .text(asset.hash)])
+            let stored = try seal.key(asset.hash)          // in the vault the SHA-256 is never written (A-5)
+            try db.execute("DELETE FROM asset_derivatives WHERE document_id = ? AND asset_hash = ?", [key, .text(stored)])
             var header = asset
             header.derivatives = []
             try db.execute("INSERT INTO assets VALUES (?, ?, ?, ?) ON CONFLICT(document_id, hash) DO UPDATE SET ordinal=excluded.ordinal, metadata=excluded.metadata",
-                           [key, .text(asset.hash), .integer(Int64(ordinal)), try seal.put(try encoder.encode(header), RowSeal.asset(documentID, asset.hash))])
+                           [key, .text(stored), .integer(Int64(ordinal)), try seal.put(try encoder.encode(header), RowSeal.asset(documentID, stored))])
             for (index, derivative) in asset.derivatives.enumerated() {
                 try db.execute("INSERT INTO asset_derivatives VALUES (?, ?, ?, ?, ?)",
-                               [key, .text(asset.hash), .text(derivative.role), .integer(Int64(index)), try seal.put(try encoder.encode(derivative), RowSeal.derivative(documentID, asset.hash, derivative.role))])
+                               [key, .text(stored), .text(derivative.role), .integer(Int64(index)), try seal.put(try encoder.encode(derivative), RowSeal.derivative(documentID, stored, derivative.role))])
             }
         }
         for (ordinal, block) in document.blocks.enumerated() {
@@ -904,7 +907,7 @@ public actor SQLiteStore {
             try db.execute("INSERT INTO blocks VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(document_id, id) DO UPDATE SET parent_id=excluded.parent_id, anchor_id=excluded.anchor_id, asset_hash=excluded.asset_hash, ordinal=excluded.ordinal, metadata=excluded.metadata", [key, .text(block.id.uuidString),
                 block.parentID.map { .text($0.uuidString) } ?? .null,
                 block.layout.anchorID.map { .text($0.uuidString) } ?? .null,
-                block.content.assetHash.map { .text($0) } ?? .null,
+                try block.content.assetHash.map { .text(try seal.key($0)) } ?? .null,
                 .integer(Int64(ordinal)), try seal.put(try encoder.encode(header), RowSeal.block(documentID, block.id.uuidString))])
             try db.execute("DELETE FROM text_contents WHERE document_id = ? AND block_id = ?", [key, .text(block.id.uuidString)])
             if case .text(let text) = block.content {

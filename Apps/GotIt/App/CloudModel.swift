@@ -595,14 +595,9 @@ final class AppCloudLibrary: CloudLibrary {
         var backgrounds: [String: WindowsNote.PDFPage]
         var bands: [String: String]
     }
-    static let pendingKey = "nuvemPDFsPendentes"
-    static func loadPending() -> [String: PendingPictures] {
-        UserDefaults.standard.data(forKey: pendingKey).flatMap { try? JSONDecoder().decode([String: PendingPictures].self, from: $0) } ?? [:]
-    }
-    static func savePending(_ pending: [String: PendingPictures]) {
-        if pending.isEmpty { UserDefaults.standard.removeObject(forKey: pendingKey) }
-        else if let data = try? JSONEncoder().encode(pending) { UserDefaults.standard.set(data, forKey: pendingKey) }
-    }
+    static let pendingKey = CloudPictures.pendingKey
+    static func loadPending() -> [String: PendingPictures] { CloudPictures.load() }
+    static func savePending(_ pending: [String: PendingPictures]) { CloudPictures.save(pending) }
 
     /// Draws the PDF pages whose PDF has arrived since. Returns the notes changed (the note keeps its
     /// date and revision: nothing goes back to the cloud for it).
@@ -814,5 +809,37 @@ final class CoordinatedDisk: LocalDisk {
     override func remove(_ url: URL) throws { try Self.writing(url, options: .forDeleting) { try super.remove($0) } }
     override func requestDownload(_ url: URL) {
         try? FileManager.default.startDownloadingUbiquitousItem(at: url)
+    }
+}
+
+/// The PDF pages waiting for their PDF, kept in the app's settings. They name the PDFs by their SHA-256, so in
+/// the vault the list is sealed ("GIL1", purpose "nuvem"): security review A-5.
+enum CloudPictures {
+    static let pendingKey = "nuvemPDFsPendentes"
+
+    static func load() -> [String: AppCloudLibrary.PendingPictures] {
+        guard var data = UserDefaults.standard.data(forKey: pendingKey) else { return [:] }
+        if GotItVault.isSealedLocal(data) {
+            guard let vault = LocalSeal.vault, let open = try? vault.open(local: data, purpose: LocalSeal.Purpose.cloud.rawValue) else { return [:] }
+            data = open
+        }
+        return (try? JSONDecoder().decode([String: AppCloudLibrary.PendingPictures].self, from: data)) ?? [:]
+    }
+
+    static func save(_ pending: [String: AppCloudLibrary.PendingPictures]) {
+        guard !pending.isEmpty, var data = try? JSONEncoder().encode(pending) else {
+            UserDefaults.standard.removeObject(forKey: pendingKey); return
+        }
+        if let vault = LocalSeal.vault {
+            guard let sealed = try? vault.seal(local: data, purpose: LocalSeal.Purpose.cloud.rawValue) else { return }
+            data = sealed
+        }
+        UserDefaults.standard.set(data, forKey: pendingKey)
+    }
+
+    /// After the vault opens: a list written in clear before (an older version, or before the vault) is sealed.
+    static func resealPending() {
+        guard LocalSeal.vault != nil, let data = UserDefaults.standard.data(forKey: pendingKey), !GotItVault.isSealedLocal(data) else { return }
+        save((try? JSONDecoder().decode([String: AppCloudLibrary.PendingPictures].self, from: data)) ?? [:])
     }
 }

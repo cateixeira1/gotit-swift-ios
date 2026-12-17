@@ -13,6 +13,11 @@ private struct FakeSealer: RecordSealer {
         return withUnsafeBytes(of: hash.bigEndian) { Data($0) }
     }
     func seal(_ data: Data, aad: String) throws -> Data { Data("SEAL".utf8) + Self.tag(aad, vaultID) + Data(data.map { $0 ^ key }) }
+    func assetKey(_ hash: String) throws -> String {
+        var h: UInt64 = 0xcbf29ce484222325
+        for byte in (vaultID + "|nomes|" + hash).utf8 { h = (h ^ UInt64(byte)) &* 0x100000001b3 }
+        return String(repeating: String(format: "%016llx", h), count: 4)
+    }
     func open(_ data: Data, aad: String) throws -> Data {
         guard data.prefix(4) == Data("SEAL".utf8), data.dropFirst(4).prefix(8) == Self.tag(aad, vaultID) else { throw CocoaError(.fileReadCorruptFile) }
         return Data(data.dropFirst(12).map { $0 ^ key })
@@ -180,4 +185,70 @@ private func contains(_ data: Data, _ words: String) -> Bool { data.range(of: Da
     let broken = fixture.directory.appendingPathComponent("quebrada.sqlite")
     try bytes.write(to: broken)
     #expect(throws: (any Error).self) { try SQLiteStore.inspect(at: broken) }
+}
+
+/// The vault as it was before A-5: rows sealed the same way, but the media columns keep the SHA-256.
+private struct PlainKeysSealer: RecordSealer {
+    let inner: FakeSealer
+    var vaultID: String { inner.vaultID }
+    func seal(_ data: Data, aad: String) throws -> Data { try inner.seal(data, aad: aad) }
+    func open(_ data: Data, aad: String) throws -> Data { try inner.open(data, aad: aad) }
+    func assetKey(_ hash: String) throws -> String { hash }
+}
+
+private func pictureNote(_ hash: String) -> CanvasDocument {
+    var document = CanvasDocument(title: "Fotos")
+    document.assets = [Asset(hash: hash, mediaType: "image/png", byteCount: 10,
+                             derivatives: [.init(role: "thumbnail", hash: String(repeating: "b", count: 64), mediaType: "image/png", byteCount: 5)])]
+    document.blocks = [CanvasBlock(order: 0, layout: .init(mode: .absolute), content: .image(AssetReference(hash: hash)))]
+    return document
+}
+
+@Test func mediaHashesAreNotKeptInClearInTheVault() async throws {
+    // A-5 (decided by Caio, 17/12/2026): in the vault the database never holds a media's SHA-256.
+    let fixture = try Fixture(); defer { fixture.clean() }
+    let hash = "c0ffee" + String(repeating: "1", count: 58)
+    var store = try SQLiteStore(url: fixture.url)
+    let note = try await store.create(pictureNote(hash))
+    try await store.close()
+    #expect(contains(try fixture.allBytes(), hash))
+    let vault = FakeSealer(vaultID: "0123456789abcdef0123456789abcdef")
+    try SQLiteStore.convert(url: fixture.url, from: nil, to: vault)
+    #expect(!contains(try fixture.allBytes(), hash))
+    store = try SQLiteStore(url: fixture.url, sealer: vault)
+    #expect(try await store.load(note.id) == note)
+    let edited = try await store.execute([.insertBlock(text("legenda", order: 1))], documentID: note.id, expectedRevision: 0)
+    #expect(try await store.load(note.id) == edited)
+    var second = pictureNote(hash); second.title = "Outra"
+    _ = try await store.create(second)
+    try await store.close()
+    #expect(!contains(try fixture.allBytes(), hash))
+    // Out of the vault, the columns hold the SHA-256 again and everything reads.
+    try SQLiteStore.convert(url: fixture.url, from: vault, to: nil)
+    store = try SQLiteStore(url: fixture.url)
+    #expect(try await store.load(note.id) == edited)
+    try await store.close()
+    #expect(contains(try fixture.allBytes(), hash))
+}
+
+@Test func aLibrarySealedBeforeA5IsKeyedAtItsFirstOpening() async throws {
+    let fixture = try Fixture(); defer { fixture.clean() }
+    let hash = "facade" + String(repeating: "2", count: 58)
+    var store = try SQLiteStore(url: fixture.url)
+    let note = try await store.create(pictureNote(hash))
+    try await store.close()
+    let vault = FakeSealer(vaultID: "0123456789abcdef0123456789abcdef")
+    // Sealed as the versions before 17/12/2026 did (SHA-256 in the columns, no 'asset_keys').
+    try SQLiteStore.convert(url: fixture.url, from: nil, to: PlainKeysSealer(inner: vault))
+    let db = try SQLiteConnection(path: fixture.url.path)
+    try db.execute("DELETE FROM vault_state WHERE key = 'asset_keys'")
+    try db.close()
+    #expect(contains(try fixture.allBytes(), hash))
+    store = try SQLiteStore(url: fixture.url, sealer: vault)
+    #expect(try await store.load(note.id) == note)
+    try await store.close()
+    #expect(!contains(try fixture.allBytes(), hash))
+    store = try SQLiteStore(url: fixture.url, sealer: vault)          // second opening: nothing to do
+    #expect(try await store.load(note.id) == note)
+    try await store.close()
 }

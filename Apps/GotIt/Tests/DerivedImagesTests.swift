@@ -2,6 +2,7 @@ import XCTest
 import ImageIO
 import CryptoKit
 import GotItDomain
+import GotItVault
 import UniformTypeIdentifiers
 @testable import GotItApp
 
@@ -122,4 +123,17 @@ final class MediaImportTests: XCTestCase {
 
 enum SHA256Check {
     static func hex(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
+
+    /// In the vault the copies are named by the media's vault name, never by its SHA-256 (security review A-5).
+    func testCopiesInTheVaultAreNotNamedByTheSHA256() throws {
+        let hash = "c0ffee" + String(repeating: "3", count: 58)
+        let plain = try XCTUnwrap(DerivedImages.url(hash, .display, in: folder))
+        XCTAssertTrue(plain.lastPathComponent.hasPrefix(hash))
+        let vault = try GotItVault.create(in: folder, password: "senha do cofre 2026 teste", memoryKiB: 8192, iterations: 1).0
+        LocalSeal.vault = vault
+        defer { LocalSeal.vault = nil }
+        let sealed = try XCTUnwrap(DerivedImages.url(hash, .display, in: folder))
+        XCTAssertFalse(sealed.lastPathComponent.contains(hash))
+        XCTAssertEqual(sealed.lastPathComponent, try vault.assetName(hash) + "-display")
+    }
 }

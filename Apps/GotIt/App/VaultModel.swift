@@ -184,11 +184,14 @@ extension AppModel {
         reseal(bandLibraryURL, .bands)
         reseal(WordLinks.file, .wordLinks)
         reseal(directory?.appendingPathComponent(AppCloud.stateFileName), .cloud)
-        // Copies made outside the vault go once (they are made again, sealed).
-        if UserDefaults.standard.string(forKey: Self.cachesClearedKey) != vault.vaultID {
+        // Copies made outside the vault go once (they are made again, sealed). Since A-5 (17/12/2026) the copies
+        // are named by the media's vault name: those named by the SHA-256 go once more.
+        let cleared = vault.vaultID + "/a5"
+        if UserDefaults.standard.string(forKey: Self.cachesClearedKey) != cleared {
             DerivedImages.removeAll(); PreviewCache.removeAll()
-            UserDefaults.standard.set(vault.vaultID, forKey: Self.cachesClearedKey)
+            UserDefaults.standard.set(cleared, forKey: Self.cachesClearedKey)
         }
+        CloudPictures.resealPending()
     }
 
     /// Takes the library out of the vault and deletes the vault. Asks for the password again.

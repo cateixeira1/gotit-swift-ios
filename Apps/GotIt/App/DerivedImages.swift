@@ -31,7 +31,10 @@ enum DerivedImages {
     static func url(_ hash: String, _ role: Role, in folder: URL? = DerivedImages.folder) -> URL? {
         // Hashes are 64 hex digits; anything else never names a file here.
         guard hash.count == 64, hash.allSatisfy(\.isHexDigit) else { return nil }
-        return folder?.appendingPathComponent("\(hash)-\(role.rawValue)")
+        // In the vault the copy is named by the media's vault name (HMAC), as its file is: the SHA-256 would let
+        // anyone with the Caches folder check whether a known picture is in the library (security review A-5).
+        guard let name = LocalSeal.vault.map({ try? $0.assetName(hash) }) ?? hash else { return nil }
+        return folder?.appendingPathComponent("\(name)-\(role.rawValue)")
     }
 
     /// The kept copy, or a new one made by `make` and kept for next time.

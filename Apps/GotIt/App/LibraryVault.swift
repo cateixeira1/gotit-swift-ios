@@ -12,6 +12,8 @@ struct VaultSealer: RecordSealer {
     var vaultID: String { vault.vaultID }
     func seal(_ data: Data, aad: String) throws -> Data { try vault.seal(blob: data, aad: aad) }
     func open(_ data: Data, aad: String) throws -> Data { try vault.open(blob: data, aad: aad) }
+    /// A-5: the database keeps the media's vault name (HMAC), never its SHA-256.
+    func assetKey(_ hash: String) throws -> String { try vault.assetName(hash) }
 }
 
 /// Files the app keeps beside the notes or in Caches (thumbnails, smaller copies of pictures, the

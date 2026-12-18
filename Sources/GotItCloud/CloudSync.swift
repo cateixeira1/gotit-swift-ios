@@ -586,7 +586,7 @@ public final class CloudSync {
         }
         // Launch review: before the media in the clear leave the folder, the ones still missing here (sent by a
         // device without the vault) are received. Before, they were deleted without reaching anywhere.
-        try await mediaRound(&res)
+        try await mediaRound(&res, allowPlain: true)
         fullDone = false
         let used = try await library.cloudMediaUsed()
         let media = root.appendingPathComponent(Self.media)
@@ -644,7 +644,7 @@ public final class CloudSync {
         }
     }
 
-    func mediaRound(_ res: inout Result) async throws {
+    func mediaRound(_ res: inout Result, allowPlain: Bool = false) async throws {
         budget = Self.mediaPerRun
         if !fullDone {
             let used = try await library.cloudMediaUsed()
@@ -654,7 +654,7 @@ public final class CloudSync {
         missing = missing.filter { !library.hasMedia($0) }
         let before = missing
         for digest in before.sorted() {
-            guard let (url, ext, isSealed) = findMedia(digest) else { continue }
+            guard let (url, ext, isSealed) = findMedia(digest, allowPlain: allowPlain) else { continue }
             guard CloudMedia.allowedExtensions.contains(ext) || isSealed else { rejected.append("mídia \(url.lastPathComponent)"); continue }
             do {
                 try await library.receiveMedia(digest, from: url, sealed: isSealed, ext: ext)
@@ -678,13 +678,15 @@ public final class CloudSync {
     }
 
     /// The cloud's file for a media: by the vault's name (sealed) or by the SHA-256 (in the clear).
-    func findMedia(_ digest: String) -> (URL, String, Bool)? {
+    /// `allowPlain`: also in the clear with the vault on (only while the folder is being sealed, for the media a
+    /// device without the vault sent; the SHA-256 is still checked against the note on receiving).
+    func findMedia(_ digest: String, allowPlain: Bool = false) -> (URL, String, Bool)? {
         let media = root.appendingPathComponent(Self.media)
         if let vault, let name = try? vault.assetName(digest) {
             let url = media.appendingPathComponent(String(name.prefix(2))).appendingPathComponent(name + "." + GotItVault.mediaExtension)
             if disk.isPlainFile(url) { return (url, "", true) }
             if disk.exists(CloudDisks.placeholder(for: url)) { disk.requestDownload(url) }
-            return nil
+            if !allowPlain { return nil }
         }
         let dir = media.appendingPathComponent(String(digest.prefix(2)))
         guard disk.isPlainDirectory(dir), let names = try? disk.list(dir) else { return nil }

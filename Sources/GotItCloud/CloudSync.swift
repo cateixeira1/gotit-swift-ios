@@ -30,7 +30,7 @@ public final class CloudSync {
     static let format = "gotit-nuvem"
     static let itemFormat = "gotit-nuvem-item"
     static let version = 1
-    static let manifestName = "gotit-nuvem.json"
+    public static let manifestName = "gotit-nuvem.json"
     static let notes = "notas", folders = "pastas", media = "midias"
     static let maxItem = (64 << 20) * 3 / 2
     static let maxItems = 100_000
@@ -42,6 +42,8 @@ public final class CloudSync {
     public struct Result: Equatable, Sendable {
         public var sent = 0, received = 0, conflicts = 0, removed = 0
         public var mediaSent = 0, mediaReceived = 0, mediaWaiting = 0
+        /// Items in the cloud that could not be read this round (still downloading): they go in a later round.
+        public var waiting = 0
         public var sealedNow = false
         public var rejected: [String] = []
         public var receivedIDs: Set<String> = []
@@ -68,6 +70,8 @@ public final class CloudSync {
 
     public enum FolderState: Equatable, Sendable { case new, ok, seal, needsVault, otherVault }
 
+    static let stillArriving = "A pasta Got It da nuvem ainda está chegando do iCloud a este aparelho. A sincronização tenta de novo em instantes."
+
     public let root: URL
     let library: CloudLibrary
     let disk: CloudDisk
@@ -77,6 +81,8 @@ public final class CloudSync {
     var fullDone = false
     var budget: Int64 = 0
     var rejected: [String] = []
+    /// "kind/id" of the cloud items that are still iCloud placeholders (asked for, not here yet).
+    var pending: Set<String> = []
 
     /// `root` is the "Got It" folder inside the cloud folder the person chose.
     public init(root: URL, library: CloudLibrary, disk: CloudDisk = LocalDisk()) {
@@ -93,7 +99,15 @@ public final class CloudSync {
 
     func manifest() throws -> [String: Any]? {
         let url = root.appendingPathComponent(Self.manifestName)
-        guard disk.exists(url) else { return nil }
+        guard disk.exists(url) else {
+            // Launch review: the manifest still in the cloud only (an iCloud placeholder) is not a new folder.
+            // Taking it for one wrote this device's manifest over the PC's (with or without the vault).
+            if disk.exists(CloudDisks.placeholder(for: url)) {
+                disk.requestDownload(url)
+                throw Failure.message(Self.stillArriving)
+            }
+            return nil
+        }
         guard disk.isPlainFile(url), (disk.size(url) ?? 0) <= 64 * 1024 else {
             throw Failure.message("A pasta da nuvem tem um gotit-nuvem.json estranho (não é um arquivo comum).")
         }
@@ -169,8 +183,11 @@ public final class CloudSync {
     public func run() async throws -> Result {
         var res = Result()
         rejected = []
+        pending = []
         defer { saveState() }
-        guard disk.isPlainDirectory(root.deletingLastPathComponent()) else {
+        // The cloud folder is still there: the "Got It" folder itself, or the folder it goes in (the person may
+        // have chosen either; the app may not reach the parent of a folder chosen in Files).
+        guard disk.isPlainDirectory(root) || disk.isPlainDirectory(root.deletingLastPathComponent()) else {
             throw Failure.message("A pasta da nuvem não está mais disponível (a nuvem foi desconectada?).")
         }
         try checkDirectories()
@@ -180,6 +197,17 @@ public final class CloudSync {
         case .needsVault: throw Failure.needsVault(keyfile: cloudKeyfile)
         case .otherVault: throw Failure.otherVault
         case .new:
+            // A folder with documents but no manifest is still arriving (or was changed by hand): never start it over.
+            for dir in [Self.notes, Self.folders] {
+                let names = (try? disk.list(root.appendingPathComponent(dir))) ?? []
+                if names.contains(where: { (CloudDisks.placeholderTarget($0) ?? $0).hasSuffix(".json") }) {
+                    throw Failure.message(Self.stillArriving)
+                }
+            }
+            if disk.exists(CloudDisks.placeholder(for: cloudKeyfile)) {
+                disk.requestDownload(cloudKeyfile)
+                throw Failure.message(Self.stillArriving)
+            }
             if let vault { try disk.write(try vault.keyfileData(), to: cloudKeyfile) }
             try writeManifest(vault: vault?.vaultID)
             folderState = .ok
@@ -250,7 +278,10 @@ public final class CloudSync {
         let folder = directory(kind)
         for name in try disk.list(folder) {
             if let real = CloudDisks.placeholderTarget(name) {
-                if real.hasSuffix(".json"), Self.validID(String(real.dropLast(5))) { disk.requestDownload(folder.appendingPathComponent(real)) }
+                if real.hasSuffix(".json"), Self.validID(String(real.dropLast(5))) {
+                    disk.requestDownload(folder.appendingPathComponent(real))
+                    pending.insert(SyncState.key(kind, String(real.dropLast(5))))
+                }
                 continue
             }
             guard name.hasSuffix(".json") else { continue }
@@ -286,6 +317,17 @@ public final class CloudSync {
     }
 
     struct BadItem: Error { let reason: String }
+
+    /// A file the system could not give now (I/O, still downloading, coordination), as opposed to a file that
+    /// is there and is not a Got It! item (BadItem, JSON that does not parse).
+    static func isUnreadableNow(_ error: Error) -> Bool {
+        if error is BadItem { return false }
+        let ns = error as NSError
+        if ns.domain == NSCocoaErrorDomain {
+            return ns.code != 3840                           // 3840: JSON that does not parse (a bad file)
+        }
+        return ns.domain == NSPOSIXErrorDomain || ns.domain == NSURLErrorDomain
+    }
 
     /// (stamp, data or nil when deleted).
     func readItem(_ kind: Kind, _ id: String, at url: URL, allowPlain: Bool) throws -> (String, [String: Any]?) {
@@ -370,6 +412,11 @@ public final class CloudSync {
                 let id = String(key.dropFirst(kind.rawValue.count + 1))
                 guard here[id] == nil else { continue }
                 let url = path(kind, id)
+                if !disk.exists(url), disk.exists(CloudDisks.placeholder(for: url)) {
+                    disk.requestDownload(url)                // a newer version may be arriving: decide when it is here
+                    res.waiting += 1
+                    continue
+                }
                 let now = disk.exists(url) ? disk.signature(url) : nil
                 if let now, now != k.cloudSig { continue }   // changed in the cloud after: it comes back in the pass
                 let stamp = max(k.stamp, Self.now())
@@ -385,6 +432,10 @@ public final class CloudSync {
         let cloudItems = try cloud(kind)
         var parents: [String: String?] = [:]
         for id in Set(localItems.keys).union(cloudItems.keys).sorted() {
+            if cloudItems[id] == nil, pending.contains(SyncState.key(kind, id)) {
+                res.waiting += 1                             // still downloading: a local edit must not overwrite it
+                continue
+            }
             let k = known(kind, id)
             let l = localItems[id]
             let c = cloudItems[id]
@@ -393,8 +444,19 @@ public final class CloudSync {
             var stamp: String?
             var data: [String: Any]?
             if cloudChanged, let (url, csig) = c {
+                if disk.size(url) == 0 {                     // still being written or downloaded: a later round
+                    disk.requestDownload(url)
+                    res.waiting += 1
+                    continue
+                }
                 do {
                     (stamp, data) = try readItem(kind, id, at: url, allowPlain: allowPlain)
+                } catch let error where Self.isUnreadableNow(error) {
+                    // Could not read it now (still downloading, coordination failed): never treated as "changed
+                    // only here", which would write this device's version over the other device's edit.
+                    disk.requestDownload(url)
+                    res.waiting += 1
+                    continue
                 } catch {
                     rejected.append("\(kind == .note ? "documento" : "pasta") \(id.prefix(40)) da nuvem")
                     cloudChanged = false; stamp = nil
@@ -522,13 +584,18 @@ public final class CloudSync {
                 }
             }
         }
+        // Launch review: before the media in the clear leave the folder, the ones still missing here (sent by a
+        // device without the vault) are received. Before, they were deleted without reaching anywhere.
+        try await mediaRound(&res)
         fullDone = false
+        let used = try await library.cloudMediaUsed()
         let media = root.appendingPathComponent(Self.media)
         for sub in (try? disk.list(media)) ?? [] {
             let dir = media.appendingPathComponent(sub)
             guard disk.isPlainDirectory(dir) else { continue }
-            for name in (try? disk.list(dir)) ?? [] where CloudMedia.plainName(name) != nil {
-                try? disk.remove(dir.appendingPathComponent(name))
+            for name in (try? disk.list(dir)) ?? [] {
+                guard let plain = CloudMedia.plainName(name) else { continue }
+                if library.hasMedia(plain.digest) || !used.contains(plain.digest) { try? disk.remove(dir.appendingPathComponent(name)) }
             }
         }
     }
@@ -537,6 +604,10 @@ public final class CloudSync {
     func pushKeyfile() {
         guard let vault, let mine = try? vault.keyfileData() else { return }
         let cloudURL = cloudKeyfile
+        if !disk.exists(cloudURL), disk.exists(CloudDisks.placeholder(for: cloudURL)) {
+            disk.requestDownload(cloudURL)                   // the cloud's keyfile is arriving: compare it first
+            return
+        }
         if disk.exists(cloudURL) {
             guard let theirs = try? disk.read(cloudURL) else { return }
             if theirs == mine { return }
@@ -562,6 +633,7 @@ public final class CloudSync {
             dest = root.appendingPathComponent(Self.media).appendingPathComponent(String(digest.prefix(2))).appendingPathComponent(digest + file.ext)
         }
         if disk.exists(dest) || disk.exists(CloudDisks.placeholder(for: dest)) { return }
+        if !file.sealed, plainMediaInCloud(digest) { return }   // Windows' copy, under its own extension (.jpg etc.)
         do {
             let disk = self.disk, source = file.url
             try await Task.detached { try disk.copy(source, to: dest) }.value
@@ -591,8 +663,18 @@ public final class CloudSync {
                 rejected.append("mídia \(url.lastPathComponent)")
             }
         }
-        res.mediaReceived = before.count - missing.count
+        res.mediaReceived += before.count - missing.count
         res.mediaWaiting = missing.count
+    }
+
+    /// The same media in the clear already in the cloud, under any extension (or still a placeholder).
+    func plainMediaInCloud(_ digest: String) -> Bool {
+        let dir = root.appendingPathComponent(Self.media).appendingPathComponent(String(digest.prefix(2)))
+        for name in (try? disk.list(dir)) ?? [] {
+            let real = CloudDisks.placeholderTarget(name) ?? name
+            if CloudMedia.plainName(real)?.digest == digest { return true }
+        }
+        return false
     }
 
     /// The cloud's file for a media: by the vault's name (sealed) or by the SHA-256 (in the clear).

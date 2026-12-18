@@ -36,6 +36,9 @@ struct CloudSettingsView: View {
                     LabeledContent("Enviados", value: "\(result.sent)")
                     LabeledContent("Recebidos", value: "\(result.received)")
                     if result.conflicts > 0 { LabeledContent("Cópias em conflito", value: "\(result.conflicts)") }
+                    if result.waiting > 0 {
+                        LabeledContent("Documentos ainda baixando", value: "\(result.waiting)")
+                    }
                     if result.mediaWaiting > 0 {
                         LabeledContent("Mídias ainda baixando", value: "\(result.mediaWaiting)")
                     }

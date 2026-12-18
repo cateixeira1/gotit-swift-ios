@@ -41,7 +41,19 @@ final class AppCloud {
     @ObservationIgnored private var again = false
 
     var isOn: Bool { folderName != nil }
-    var root: URL? { folder?.appendingPathComponent(CloudSync.folderName) }
+    /// The "Got It" folder inside the folder chosen. Launch review: when the person chose the "Got It" folder
+    /// itself (it already has the cloud's files, or has that name), it is the root, as on Windows; before, a
+    /// second, empty "Got It" was made inside it and nothing synced with the PC.
+    var root: URL? {
+        guard let folder else { return nil }
+        let manifest = folder.appendingPathComponent(CloudSync.manifestName)
+        let fm = FileManager.default
+        if folder.lastPathComponent == CloudSync.folderName || fm.fileExists(atPath: manifest.path)
+            || fm.fileExists(atPath: CloudDisks.placeholder(for: manifest).path) {
+            return folder
+        }
+        return folder.appendingPathComponent(CloudSync.folderName)
+    }
 
     init() {
         if let data = UserDefaults.standard.data(forKey: Self.bookmarkKey) { resolve(data) }
@@ -772,10 +784,10 @@ struct SHA256Stream {
 /// Files in iCloud Drive (or another provider's folder) read and written through file coordination,
 /// and files still in the cloud asked for (since iOS 18.4 they are not downloaded by themselves).
 final class CoordinatedDisk: LocalDisk {
-    static func reading<T>(_ url: URL, _ body: (URL) throws -> T) throws -> T {
+    static func reading<T>(_ url: URL, options: NSFileCoordinator.ReadingOptions = [], _ body: (URL) throws -> T) throws -> T {
         var failure: NSError?
         var result: Result<T, Error>?
-        NSFileCoordinator(filePresenter: nil).coordinate(readingItemAt: url, options: [], error: &failure) { coordinated in
+        NSFileCoordinator(filePresenter: nil).coordinate(readingItemAt: url, options: options, error: &failure) { coordinated in
             result = Result { try body(coordinated) }
         }
         if let failure { throw failure }
@@ -794,7 +806,12 @@ final class CoordinatedDisk: LocalDisk {
         return try result.get()
     }
 
-    override func list(_ url: URL) throws -> [String] { try Self.reading(url) { try super.list($0) } }
+    /// Launch review: only the names. A coordinated read of a folder in iCloud Drive otherwise downloads all
+    /// that is in it first (every media of a "midias" subfolder), with the screen waiting; the items the round
+    /// needs are asked for one by one (requestDownload) and read when they are here.
+    override func list(_ url: URL) throws -> [String] {
+        try Self.reading(url, options: .immediatelyAvailableMetadataOnly) { try super.list($0) }
+    }
     override func read(_ url: URL) throws -> Data { try Self.reading(url) { try super.read($0) } }
     override func write(_ data: Data, to url: URL) throws {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)

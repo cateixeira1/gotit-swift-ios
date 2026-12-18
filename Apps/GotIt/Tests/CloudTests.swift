@@ -52,6 +52,10 @@ final class CloudAppTests: XCTestCase {
                                    "revision": 3, "folder_id": NSNull(), "trashed_at": NSNull(), "doc": doc]
         let item: [String: Any] = ["format": "gotit-nuvem-item", "version": 1, "kind": "note", "id": id, "stamp": "2026-12-15T19:00:00.000Z", "data": data]
         try FileManager.default.createDirectory(at: root.appendingPathComponent("notas"), withIntermediateDirectories: true)
+        // As Windows leaves it: the folder's gotit-nuvem.json first (a folder with notes and no manifest is one
+        // still arriving from iCloud, and is not started over).
+        try JSONSerialization.data(withJSONObject: ["format": "gotit-nuvem", "version": 1, "vault": NSNull()] as [String: Any])
+            .write(to: root.appendingPathComponent(CloudSync.manifestName))
         try JSONSerialization.data(withJSONObject: item).write(to: root.appendingPathComponent("notas/\(id).json"))
 
         let library = AppCloudLibrary(app: model, cloud: model.cloud)
